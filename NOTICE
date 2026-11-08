@@ -1,0 +1,23 @@
+htr-rebuild
+Copyright 2026 Dhruv Shah
+
+This product includes software from
+"Handwritten-Line-Text-Recognition-using-Deep-Learning-with-Tensorflow"
+Copyright 2019 Sushant Gautam
+https://github.com/sushant097/Handwritten-Line-Text-Recognition-using-Deep-Learning-with-Tensorflow
+Licensed under the Apache License, Version 2.0.
+Portions of that work derive from SimpleHTR
+Copyright 2018 Harald Scheidl
+https://github.com/githubharald/SimpleHTR
+Licensed under the MIT License, see legacy/LICENSE-SimpleHTR.
+
+Modifications to the upstream code (legacy/src) made in 2023:
+- main.py, upload.py, templates/complete.html: return and display the
+  spell-corrected text alongside the raw recognition output.
+- templates/upload.html: new page heading; the logo and one decoding option
+  are commented out.
+
+The files under legacy/src/static/ include Bootstrap 3.3.7 (Copyright 2011-2016
+Twitter, Inc.), which contains normalize.css, and jQuery 3.2.1 (Copyright JS
+Foundation and other contributors). All three are under the MIT License, see
+legacy/src/static/LICENSES.txt.

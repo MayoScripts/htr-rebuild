@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+
+# IDEs / OS
+.idea/
+.vscode/
+.vs/
+.DS_Store
+Thumbs.db
+
+# Data, weights and experiment tracking (never committed)
+data/*
+!data/README.md
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+legacy/model/snapshot-*
+legacy/model/checkpoint
+wandb/
+mlruns/
+logs/
+runs/
+
+# Archives
+*.rar
+*.zip
+
+# Legacy Flask uploads
+legacy/src/static/20*
