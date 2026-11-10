@@ -1,0 +1,98 @@
+"""Score a predictions file against a dataset manifest.
+
+    uv run python -m htr.eval.run --manifest data/iam/test.jsonl \
+        --predictions runs/b0/test.jsonl --label "B0 CTC" --out results/b0-iam-test.json
+
+Predictions: JSONL, one object per line: {"id": ..., "text": ..., "seconds": optional}.
+A sample with no prediction counts as an empty prediction (a full miss) and is reported,
+so a crashed or partial run can never look better than it is.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+from htr.data.manifest import read_manifest
+from htr.eval.metrics import score
+
+
+def read_predictions(path: Path | str) -> dict[str, dict]:
+    preds: dict[str, dict] = {}
+    with Path(path).open(encoding="utf-8") as f:
+        for lineno, line in enumerate(f, start=1):
+            if not line.strip():
+                continue
+            obj = json.loads(line)
+            if "id" not in obj or "text" not in obj:
+                raise ValueError(f"{path}:{lineno}: prediction needs 'id' and 'text'")
+            if obj["id"] in preds:
+                raise ValueError(f"{path}:{lineno}: duplicate prediction id {obj['id']!r}")
+            preds[obj["id"]] = obj
+    return preds
+
+
+def evaluate(manifest: Path | str, predictions: Path | str, label: str = "") -> dict:
+    samples = read_manifest(manifest)
+    preds = read_predictions(predictions)
+
+    sample_ids = {s.id for s in samples}
+    unknown = sorted(set(preds) - sample_ids)
+    if unknown:
+        raise ValueError(
+            f"{len(unknown)} predictions for ids not in the manifest, e.g. {unknown[:3]}"
+        )
+
+    missing = [s.id for s in samples if s.id not in preds]
+    refs = [s.text for s in samples]
+    hyps = [preds[s.id]["text"] if s.id in preds else "" for s in samples]
+    scores = score(refs, hyps)
+
+    seconds = [preds[s.id]["seconds"] for s in samples if "seconds" in preds.get(s.id, {})]
+    return {
+        "label": label,
+        "manifest": str(manifest),
+        "predictions": str(predictions),
+        **asdict(scores),
+        "missing_predictions": len(missing),
+        "seconds_per_sample": (sum(seconds) / len(seconds)) if seconds else None,
+    }
+
+
+def markdown_row(r: dict) -> str:
+    sps = f"{r['seconds_per_sample'] * 1000:.1f} ms" if r["seconds_per_sample"] else "-"
+    return (
+        f"| {r['label'] or '-'} | {Path(r['manifest']).parent.name}/{Path(r['manifest']).stem} "
+        f"| {r['n_samples']} | {r['cer'] * 100:.2f}% | {r['wer'] * 100:.2f}% "
+        f"| {r['exact_match'] * 100:.2f}% | {sps} | {r['missing_predictions']} |"
+    )
+
+
+MD_HEADER = (
+    "| Model | Data | N | CER | WER | Exact | Time/sample | Missing |\n"
+    "|---|---|---|---|---|---|---|---|"
+)
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--predictions", required=True)
+    p.add_argument("--label", default="")
+    p.add_argument("--out", help="write the full result as JSON here")
+    args = p.parse_args(argv)
+
+    r = evaluate(args.manifest, args.predictions, args.label)
+    if r["missing_predictions"]:
+        print(f"WARNING: {r['missing_predictions']} samples had no prediction (scored as empty)")
+    print(MD_HEADER)
+    print(markdown_row(r))
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(r, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

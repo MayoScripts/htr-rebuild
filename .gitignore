@@ -38,3 +38,8 @@ runs/
 
 # Legacy Flask uploads
 legacy/src/static/20*
+
+# Secrets (keep real values in 1Password / ~/.cache/huggingface, never in git)
+.env
+.env.*
+!.env.example

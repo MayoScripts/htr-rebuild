@@ -15,7 +15,7 @@ def test_classic_levenshtein():
 
 
 def test_edit_distance_on_word_lists():
-    assert edit_distance("who is there".split(), "is there".split()) == 1
+    assert edit_distance(["who", "is", "there"], ["is", "there"]) == 1
 
 
 def test_standard_cer_uses_reference_length():

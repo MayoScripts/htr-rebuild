@@ -1,19 +1,27 @@
 # Data (not committed)
 
-Datasets are downloaded locally and never committed (see `.gitignore`). Download scripts arrive in P0.
+Datasets are exported locally by `htr.data.prepare` and never committed (see `.gitignore`).
 
-| Dataset | Use | Access |
-|---|---|---|
-| IAM Handwriting Database | English lines | Free registration at fki.inf.unibe.ch; research-use licence |
-| IIIT-INDIC-HW-WORDS (Hindi) | Hindi words | cvit.iiit.ac.in; research-use |
-| IIIT-Indic-HW-UC | Hindi, camera-captured robustness | cvit.iiit.ac.in |
-| Personal test set | Writer adaptation + end-to-end pages | Private; never committed |
+```bash
+uv sync --extra data
+uv run python -m htr.data.prepare iam --limit 50     # smoke test first
+uv run python -m htr.data.prepare iam hindi          # full export
+```
 
-Expected layout:
+| Name | Source (Hugging Face) | Unit | Split (train / val / test) | Notes |
+|---|---|---|---|---|
+| `iam` | `Teklia/IAM-line` | line | 6,482 / 976 / 2,915 (RWTH, writer-independent) | Pre-resized by Teklia to 128 px height. Original: IAM Handwriting DB (FKI), free for non-commercial research |
+| `hindi` | `c3rl/IIIT-INDIC-HW-WORDS-Hindi` | word | ~69.9k / 12.7k / 12.9k (official IIIT-HW-Dev split) | Parquet mirror of IIIT-HW-Dev (CVIT, IIIT Hyderabad); research use |
+
+Exported layout (images converted to grayscale PNG):
 
 ```
-data/
-├── iam/
-├── iiit_hindi/
-└── personal/
+data/<name>/
+├── DATASET.json                 repo, pinned revision, per-split stats
+├── train.jsonl  val.jsonl  test.jsonl
+└── images/<split>/<id>.png
 ```
+
+Each manifest line: `{"id", "image", "text", "split", "script", "source"}`, with `image` relative to the manifest.
+
+**Later phases:** full IAM *forms* (pages) from the FKI site for the page pipeline (P4), and a private `personal/` set of your own handwriting. Neither is ever committed.

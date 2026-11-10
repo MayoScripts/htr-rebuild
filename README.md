@@ -45,20 +45,26 @@ Details: [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ```
 htr-rebuild/
-├── htr/            new package (eval metrics now; pipeline stages as they land)
+├── htr/            new package: data/ (manifests, prep), eval/ (metrics, scoring CLI), baselines/
 ├── tests/          pytest suite
 ├── results/        results tables per phase
 ├── docs/           status audit + roadmap
 ├── data/           not committed; see data/README.md
-└── legacy/         archived 2023 code (read-only, tagged legacy-2023)
+└── legacy/         archived 2023 code (read-only, tagged legacy-partial-23)
 ```
 
 ## Getting started
 
 ```bash
 # Python 3.10+; uv recommended (pip works too)
-uv sync --extra dev        # or: pip install -e ".[dev]"
-uv run pytest              # or: pytest
+uv sync --extra dev --extra data
+uv run pytest
+
+# Download + export datasets to data/ (not committed)
+uv run python -m htr.data.prepare iam hindi
+
+# Score any predictions file against a manifest
+uv run python -m htr.eval.run --manifest data/iam/test.jsonl --predictions runs/<model>/iam-test.jsonl
 ```
 
 ## Results
@@ -66,6 +72,8 @@ uv run pytest              # or: pytest
 | Model | Data | CER | Notes |
 |---|---|---|---|
 | Legacy CRNN (2019 upstream checkpoint) | IAM lines, validation | 8.65%* | Not trained by us. *Non-standard CER: see [`results/p0-legacy.md`](results/p0-legacy.md) |
+| External reference: PyLaia (Teklia), no LM | IAM lines, RWTH test | 8.44% | Published CRNN-style baseline on the same split we use (WER 24.51%) |
+| External reference: PyLaia (Teklia), 6-gram LM | IAM lines, RWTH test | 7.50% | Same model with a character language model (WER 20.98%) |
 
 ## Credits
 
