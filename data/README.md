@@ -24,4 +24,12 @@ data/<name>/
 
 Each manifest line: `{"id", "image", "text", "split", "script", "source"}`, with `image` relative to the manifest.
 
+**Verify after every export:** `uv run python -m htr.data.verify data/iam data/hindi` writes `VERIFY.json` per dataset.
+
+Known properties (verified 2026-11-07):
+
+- **iam:** clean. No cross-split duplicates; 0.07% of test lines also appear in train.
+- **hindi:** no image leaks, but **100% of test words also appear in train labels**. The official split is closed-vocabulary (unseen *handwriting*, known *words*), so Hindi test CER doesn't measure unseen-word generalization, and lexicon correction will look unusually strong. Unseen-word evaluation comes from other sets later.
+- **hindi:** ~2.6% of labels use precomposed nukta letters (U+0958–U+095F), which NFC decomposes. The scorer normalizes both sides; training must NFC-normalize labels too.
+
 **Later phases:** full IAM *forms* (pages) from the FKI site for the page pipeline (P4), and a private `personal/` set of your own handwriting. Neither is ever committed.

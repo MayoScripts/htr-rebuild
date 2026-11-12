@@ -34,7 +34,8 @@ def expected_char(c: str, script: str) -> bool:
     if script == "latin":
         return 0x20 <= cp <= 0x7E
     if script == "devanagari":
-        return 0x0900 <= cp <= 0x097F or cp in (0x200C, 0x200D) or c == " "
+        # Devanagari block, ZWNJ/ZWJ, space, and hyphen (compounds like बहुत-बहुत)
+        return 0x0900 <= cp <= 0x097F or cp in (0x200C, 0x200D) or c in " -"
     return True
 
 
@@ -103,8 +104,15 @@ def verify(root: Path, workers: int = 8) -> dict:
             "empty_labels": len(empty),
             "untrimmed_labels": len(untrimmed),
             "non_nfc_labels": len(not_nfc),
-            "unexpected_chars": {f"U+{ord(c):04X} {unicodedata.name(c, '?')}": n for c, n in odd_chars.most_common(20)},
-            "examples": {"near_blank": blank[:5], "non_nfc": not_nfc[:5], "decode_failures": bad[:5]},
+            "unexpected_chars": {
+                f"U+{ord(c):04X} {unicodedata.name(c, '?')}": n
+                for c, n in odd_chars.most_common(20)
+            },
+            "examples": {
+                "near_blank": blank[:5],
+                "non_nfc": not_nfc[:5],
+                "decode_failures": bad[:5],
+            },
         }
         if bad:
             report["failures"].append(f"{split}: {len(bad)} images fail to decode")
@@ -117,7 +125,9 @@ def verify(root: Path, workers: int = 8) -> dict:
         if not_nfc:
             report["warnings"].append(f"{split}: {len(not_nfc)} labels not NFC (scorer normalizes)")
         if odd_chars:
-            report["warnings"].append(f"{split}: {sum(odd_chars.values())} chars outside expected script")
+            report["warnings"].append(
+                f"{split}: {sum(odd_chars.values())} chars outside expected script"
+            )
 
     leaks = Counter(tuple(sorted(s)) for s in hash_splits.values() if len(s) > 1)
     report["cross_split_duplicate_images"] = {"+".join(k): v for k, v in leaks.items()}
@@ -125,7 +135,9 @@ def verify(root: Path, workers: int = 8) -> dict:
         report["failures"].append(f"train/val/test image leak: {dict(leaks)}")
     if "train" in texts and "test" in texts:
         test = texts["test"]
-        report["test_labels_also_in_train"] = round(len(test & texts["train"]) / max(len(test), 1), 4)
+        report["test_labels_also_in_train"] = round(
+            len(test & texts["train"]) / max(len(test), 1), 4
+        )
 
     report["passed"] = not report["failures"]
     return report

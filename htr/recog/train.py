@@ -1,0 +1,199 @@
+"""Train the B0 CRNN-CTC recognizer.
+
+    # quick check on the Mac (MPS), a few minutes
+    uv run python -m htr.recog.train --data data/iam --name smoke-iam --limit 512 --epochs 3
+    # real run (Zephyrus, CUDA)
+    uv run python -m htr.recog.train --data data/iam --name b0-iam
+    uv run python -m htr.recog.train --data data/hindi --name b0-hindi --batch-size 64
+
+Writes runs/<name>/: best.pt (lowest val CER), last.pt (for --resume), charset.json,
+config.json, metrics.jsonl (one line per epoch).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.utils.data import DataLoader
+
+from htr.data.manifest import read_manifest
+from htr.eval.metrics import score
+from htr.recog.charset import Charset
+from htr.recog.data import LineDataset, WidthBucketSampler, collate
+from htr.recog.infer import decode_batch, pick_device
+from htr.recog.model import CRNN
+
+
+def ctc_loss_fn(device: torch.device):
+    ctc = nn.CTCLoss(blank=0, zero_infinity=True)
+
+    def loss(logits, out_lens, targets, target_lens):
+        log_probs = logits.float().log_softmax(2)
+        if device.type == "mps":  # CTC isn't reliably implemented on MPS: compute on CPU
+            log_probs, out_lens = log_probs.cpu(), out_lens.cpu()
+        return ctc(log_probs, targets.cpu(), out_lens, target_lens.cpu())
+
+    return loss
+
+
+@torch.no_grad()
+def evaluate(model, loader, charset, device) -> dict:
+    model.eval()
+    refs, hyps = [], []
+    for x, widths, _, _, ids in loader:
+        logits = model(x.to(device))
+        texts, _ = decode_batch(logits, CRNN.output_lengths(widths), charset)
+        hyps += texts
+        refs += [loader.dataset.text_by_id[i] for i in ids]
+    s = score(refs, hyps)
+    return {"cer": s.cer, "wer": s.wer, "exact_match": s.exact_match}
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--data", required=True, help="dataset dir with train/val.jsonl")
+    p.add_argument("--name", required=True)
+    p.add_argument("--out", default="runs")
+    p.add_argument("--epochs", type=int, default=100)
+    p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--height", type=int, default=64)
+    p.add_argument("--hidden", type=int, default=256)
+    p.add_argument(
+        "--patience", type=int, default=15, help="early stop after N epochs w/o val CER gain"
+    )
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--limit", type=int, default=None, help="cap samples per split (smoke tests)")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--device", default="auto")
+    p.add_argument("--resume", action="store_true", help="continue from runs/<name>/last.pt")
+    args = p.parse_args(argv)
+
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    device = pick_device(args.device)
+    run = Path(args.out) / args.name
+    run.mkdir(parents=True, exist_ok=True)
+    data = Path(args.data)
+
+    charset = Charset.from_texts(s.text for s in read_manifest(data / "train.jsonl"))
+    charset.save(run / "charset.json")
+    (run / "config.json").write_text(json.dumps(vars(args), indent=2))
+
+    train_ds = LineDataset(data / "train.jsonl", charset, args.height, train=True, limit=args.limit)
+    val_ds = LineDataset(data / "val.jsonl", charset, args.height, limit=args.limit)
+    loader_kw = {
+        "collate_fn": collate,
+        "num_workers": args.workers,
+        "pin_memory": device.type == "cuda",
+        "persistent_workers": args.workers > 0,
+    }
+    train_dl = DataLoader(
+        train_ds,
+        batch_sampler=WidthBucketSampler(train_ds.widths, args.batch_size, True, args.seed),
+        **loader_kw,
+    )
+    val_dl = DataLoader(
+        val_ds,
+        batch_sampler=WidthBucketSampler(val_ds.widths, args.batch_size * 2, False),
+        **loader_kw,
+    )
+
+    model = CRNN(len(charset), args.height, args.hidden).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="min", factor=0.5, patience=5)
+    use_amp = device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    loss_fn = ctc_loss_fn(device)
+    start, best, stale = 1, math.inf, 0
+
+    if args.resume and (run / "last.pt").exists():
+        ck = torch.load(run / "last.pt", map_location=device, weights_only=False)
+        model.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["opt"])
+        sched.load_state_dict(ck["sched"])
+        start, best, stale = ck["epoch"] + 1, ck["best"], ck["stale"]
+        print(f"resumed from epoch {ck['epoch']} (best val CER {best:.4f})")
+
+    n_params = sum(p.numel() for p in model.parameters())
+    print(
+        f"device={device} params={n_params / 1e6:.2f}M classes={len(charset)} train={len(train_ds)} val={len(val_ds)}"
+    )
+
+    for epoch in range(start, args.epochs + 1):
+        model.train()
+        t0, total, n = time.time(), 0.0, 0
+        for x, widths, targets, tlens, _ in train_dl:
+            x = x.to(device, non_blocking=True)
+            with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
+                logits = model(x)
+            loss = loss_fn(logits, CRNN.output_lengths(widths), targets, tlens)
+            opt.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+            scaler.step(opt)
+            scaler.update()
+            total += loss.item() * x.shape[0]
+            n += x.shape[0]
+
+        val = evaluate(model, val_dl, charset, device)
+        sched.step(val["cer"])
+        row = {
+            "epoch": epoch,
+            "train_loss": total / max(n, 1),
+            **{f"val_{k}": v for k, v in val.items()},
+            "lr": opt.param_groups[0]["lr"],
+            "seconds": round(time.time() - t0, 1),
+        }
+        with (run / "metrics.jsonl").open("a") as f:
+            f.write(json.dumps(row) + "\n")
+
+        improved = val["cer"] < best
+        if improved:
+            best, stale = val["cer"], 0
+            torch.save(
+                {
+                    "model": model.state_dict(),
+                    "charset": charset.chars,
+                    "config": vars(args),
+                    "epoch": epoch,
+                    "val_cer": best,
+                },
+                run / "best.pt",
+            )
+        else:
+            stale += 1
+        torch.save(
+            {
+                "model": model.state_dict(),
+                "opt": opt.state_dict(),
+                "sched": sched.state_dict(),
+                "epoch": epoch,
+                "best": best,
+                "stale": stale,
+            },
+            run / "last.pt",
+        )
+        print(
+            f"epoch {epoch:3d}  loss {row['train_loss']:.3f}  val CER {val['cer'] * 100:6.2f}%  "
+            f"WER {val['wer'] * 100:6.2f}%  lr {row['lr']:.1e}  {row['seconds']}s{'  *best' if improved else ''}"
+        )
+        if stale >= args.patience:
+            print(f"early stop: no val CER improvement for {args.patience} epochs")
+            break
+
+    print(f"best val CER {best * 100:.2f}% -> {run / 'best.pt'}")
+
+
+if __name__ == "__main__":
+    main()

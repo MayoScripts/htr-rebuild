@@ -35,3 +35,5 @@ Dataset checks:
 | hindi (`c3rl/IIIT-INDIC-HW-WORDS-Hindi`) | see `data/hindi/DATASET.json` | 69,853 / 12,708 / 12,869 | 108 | Matches the official IIIT-HW-Dev split. Mean word length 6 code points |
 
 CER can exceed 100% (the Hindi `mode` row): a wrong guess longer than the reference adds insertions on top of substitutions.
+
+Integrity check (`htr.data.verify`): **both datasets pass.** No decode failures, orphans, blank images or cross-split duplicate images. Contact sheets (10 random samples per dataset, all splits) confirm labels match images. Hindi caveats (closed vocabulary; precomposed nukta letters) are documented in `data/README.md`.
