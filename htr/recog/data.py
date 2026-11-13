@@ -7,22 +7,65 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageFilter
 from torch.utils.data import Dataset, Sampler
 
 from htr.data.manifest import Sample, read_manifest
 from htr.recog.charset import Charset
 
 
+def augment(im: Image.Image, rng: random.Random) -> Image.Image:
+    """Random training-time distortions on a grayscale image (dark ink on white paper).
+
+    Each applies independently with its own probability: slant (shear), small rotation,
+    stroke thickening/thinning, and blur. Geometry expands the canvas so no ink is cut off.
+    """
+    paper = int(np.percentile(np.asarray(im), 90))  # fill new corners with this image's paper tone
+    if rng.random() < 0.5:  # slant: horizontal shear, about +-17 degrees
+        s = rng.uniform(-0.3, 0.3)
+        extra = int(abs(s) * im.height)
+        c = -s * im.height if s > 0 else 0.0
+        im = im.transform(
+            (im.width + extra, im.height),
+            Image.AFFINE,
+            (1, s, c, 0, 1, 0),
+            resample=Image.BILINEAR,
+            fillcolor=paper,
+        )
+    if rng.random() < 0.3:  # small rotation
+        im = im.rotate(
+            rng.uniform(-1.5, 1.5), resample=Image.BILINEAR, expand=True, fillcolor=paper
+        )
+    if rng.random() < 0.3:  # stroke width: MinFilter thickens dark ink, MaxFilter thins it
+        im = im.filter(ImageFilter.MinFilter(3) if rng.random() < 0.5 else ImageFilter.MaxFilter(3))
+    if rng.random() < 0.2:
+        im = im.filter(ImageFilter.GaussianBlur(rng.uniform(0.3, 1.0)))
+    return im
+
+
 def load_image(
-    path: Path | str, height: int, stretch: float = 1.0, max_width: int = 4096
+    path: Path | str,
+    height: int,
+    rng: random.Random | None = None,
+    max_width: int = 4096,
 ) -> np.ndarray:
-    """Grayscale -> resize to fixed height (keep aspect) -> invert so ink ~1, paper ~0."""
+    """Grayscale -> (augment if rng given) -> resize to fixed height -> invert (ink ~1, paper ~0)."""
     with Image.open(path) as im:
         im = im.convert("L")
+        stretch = 1.0
+        if rng is not None:
+            im = augment(im, rng)
+            stretch = rng.uniform(0.8, 1.2)  # horizontal stretch
         w = max(8, min(max_width, round(im.width * height / im.height * stretch)))
         im = im.resize((w, height), Image.BILINEAR)
         arr = np.asarray(im, dtype=np.float32) / 255.0
+    if rng is not None:
+        if rng.random() < 0.5:  # contrast / brightness
+            arr = (arr - 0.5) * rng.uniform(0.7, 1.2) + 0.5 + rng.uniform(-0.1, 0.1)
+        if rng.random() < 0.3:  # sensor noise
+            noise = np.random.default_rng(rng.getrandbits(32)).normal(0, 0.03, arr.shape)
+            arr = arr + noise.astype(np.float32)
+        arr = np.clip(arr, 0.0, 1.0)
     return 1.0 - arr
 
 
@@ -34,10 +77,12 @@ class LineDataset(Dataset):
         height: int = 64,
         train: bool = False,
         limit: int | None = None,
+        augment: bool | None = None,
     ):
         self.root = Path(manifest).parent
         self.samples: list[Sample] = read_manifest(manifest)[:limit]
         self.charset, self.height, self.train = charset, height, train
+        self.augment = train if augment is None else augment  # augment train data by default
         self.widths = [self._scaled_width(s) for s in self.samples]
         self.text_by_id = {s.id: s.text for s in self.samples}
 
@@ -50,8 +95,8 @@ class LineDataset(Dataset):
 
     def __getitem__(self, i: int):
         s = self.samples[i]
-        stretch = random.uniform(0.8, 1.2) if self.train else 1.0
-        img = load_image(s.image_path(self.root), self.height, stretch)
+        rng = random.Random(random.getrandbits(64)) if self.augment else None
+        img = load_image(s.image_path(self.root), self.height, rng)
         return (
             torch.from_numpy(img),
             torch.tensor(self.charset.encode(s.text), dtype=torch.long),
@@ -61,7 +106,7 @@ class LineDataset(Dataset):
 
 def collate(batch):
     """Pad images to the widest in the batch (paper = 0 after inversion)."""
-    imgs, labels, ids = zip(*batch)
+    imgs, labels, ids = zip(*batch, strict=True)
     h, w = imgs[0].shape[0], max(im.shape[1] for im in imgs)
     x = torch.zeros(len(imgs), 1, h, w)
     for k, im in enumerate(imgs):

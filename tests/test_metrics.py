@@ -39,15 +39,15 @@ def test_whitespace_is_collapsed():
 
 
 def test_hindi_nukta_encodings_score_equal():
-    precomposed = "क़"  # DEVANAGARI LETTER QA
-    decomposed = "क़"  # KA + NUKTA
+    precomposed = "\u0958"  # DEVANAGARI LETTER QA
+    decomposed = "\u0915\u093c"  # KA + NUKTA
     assert normalize(precomposed) == normalize(decomposed)
-    assert cer("क़ागज", "क़ागज") == 0.0
+    assert cer("\u0958\u093e\u0917\u091c", "\u0915\u093c\u093e\u0917\u091c") == 0.0
 
 
 def test_hindi_substitution_counts_one_edit():
     # "कमल" vs "कमर": one substituted code point out of three
-    assert cer("कमल", "कमर") == pytest.approx(1 / 3)
+    assert cer("\u0915\u092e\u0932", "\u0915\u092e\u0930") == pytest.approx(1 / 3)
 
 
 def test_mismatched_lengths_raise():

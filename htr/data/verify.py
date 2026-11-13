@@ -57,7 +57,7 @@ def inspect_image(path: str) -> dict:
 
 
 def verify(root: Path, workers: int = 8) -> dict:
-    report: dict = {"dataset": str(root), "splits": {}, "failures": [], "warnings": []}
+    report: dict = {"dataset": str(root), "splits": {}, "failures": [], "warnings": [], "info": []}
     hash_splits: dict[str, set] = defaultdict(set)
     texts: dict[str, set] = {}
 
@@ -71,10 +71,10 @@ def verify(root: Path, workers: int = 8) -> dict:
         with ProcessPoolExecutor(workers) as ex:
             infos = list(ex.map(inspect_image, paths, chunksize=256))
 
-        bad = [s.id for s, i in zip(samples, infos) if not i["ok"]]
+        bad = [s.id for s, i in zip(samples, infos, strict=True) if not i["ok"]]
         ok = [i for i in infos if i["ok"]]
         modes = Counter(i["mode"] for i in ok)
-        blank = [s.id for s, i in zip(samples, infos) if i["ok"] and i["std"] < 2.0]
+        blank = [s.id for s, i in zip(samples, infos, strict=True) if i["ok"] and i["std"] < 2.0]
         hashes = Counter(i["hash"] for i in ok)
         dup_within = sum(c - 1 for c in hashes.values() if c > 1)
         for h in hashes:
@@ -123,7 +123,9 @@ def verify(root: Path, workers: int = 8) -> dict:
         if blank:
             report["warnings"].append(f"{split}: {len(blank)} near-blank images")
         if not_nfc:
-            report["warnings"].append(f"{split}: {len(not_nfc)} labels not NFC (scorer normalizes)")
+            report["info"].append(
+                f"{split}: {len(not_nfc)} labels not NFC (handled: training + scorer normalize)"
+            )
         if odd_chars:
             report["warnings"].append(
                 f"{split}: {sum(odd_chars.values())} chars outside expected script"
@@ -155,6 +157,8 @@ def main(argv: list[str] | None = None) -> None:
         (root / "VERIFY.json").write_text(json.dumps(r, indent=2, ensure_ascii=False))
         status = "PASS" if r["passed"] else "FAIL"
         print(f"[{status}] {root}  failures={r['failures']}  warnings={r['warnings']}")
+        for note in r["info"]:
+            print(f"    info: {note}")
         all_ok &= r["passed"]
     sys.exit(0 if all_ok else 1)
 

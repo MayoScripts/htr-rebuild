@@ -75,7 +75,7 @@ def score(
         raise ValueError("cannot score an empty set")
 
     char_edits = ref_chars = word_edits = ref_words = exact = 0
-    for ref, hyp in zip(refs, hyps):
+    for ref, hyp in zip(refs, hyps, strict=True):
         ref, hyp = normalize(ref, form), normalize(hyp, form)
         char_edits += edit_distance(ref, hyp)
         ref_chars += len(ref)

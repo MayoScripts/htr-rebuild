@@ -10,14 +10,14 @@ from htr.data.manifest import write_manifest
 from htr.data.prepare import export_split
 from htr.eval.run import evaluate
 from htr.recog.charset import Charset
-from htr.recog.data import LineDataset, WidthBucketSampler, collate
+from htr.recog.data import LineDataset, WidthBucketSampler, augment, collate, load_image
 from htr.recog.model import CRNN
 
 
 def test_charset_nfc_and_roundtrip():
-    cs = Charset.from_texts(["ड़"])  # precomposed ड़ -> NFC splits into ड + nukta
-    assert cs.chars == ["ड", "़"]
-    assert cs.encode("ड़") == cs.encode("ड़") == [1, 2]
+    cs = Charset.from_texts(["\u095c"])  # precomposed ड़ -> NFC splits into ड + nukta
+    assert cs.chars == ["\u0921", "\u093c"]
+    assert cs.encode("\u095c") == cs.encode("\u0921\u093c") == [1, 2]
     assert len(cs) == 3  # two chars + blank
 
 
@@ -121,6 +121,7 @@ def test_train_predict_score_end_to_end(tiny_dataset, tmp_path):
     )
     run = runs / "t"
     assert (run / "best.pt").exists() and len((run / "metrics.jsonl").read_text().splitlines()) == 2
+    assert "val CER" in (run / "train.log").read_text()
 
     preds = predict.predict(
         str(run / "best.pt"), str(tiny_dataset / "test.jsonl"), device_name="cpu", workers=0
@@ -158,3 +159,39 @@ def test_train_predict_score_end_to_end(tiny_dataset, tmp_path):
         ]
     )
     assert len((run / "metrics.jsonl").read_text().splitlines()) == 3
+
+
+def test_augmented_image_keeps_height_and_range(tiny_dataset):
+    import random
+
+    path = tiny_dataset / "images" / "train" / "tiny-train-000000.png"
+    for seed in range(20):
+        arr = load_image(path, 32, rng=random.Random(seed))
+        assert arr.shape[0] == 32 and arr.min() >= 0.0 and arr.max() <= 1.0
+
+
+def test_eval_loading_is_deterministic(tiny_dataset):
+    path = tiny_dataset / "images" / "val" / "tiny-val-000000.png"
+    assert (load_image(path, 32) == load_image(path, 32)).all()
+
+
+def test_augment_never_crops_ink():
+    import random
+
+    im = Image.new("L", (60, 24), 255)
+    im.paste(0, (55, 0, 60, 5))  # 5x5 ink blob, top-right: first to fall off a bad shear
+    im.paste(0, (0, 19, 5, 24))  # and bottom-left
+    for seed in range(50):
+        out = augment(im, random.Random(seed))
+        third = out.width // 3
+        left = out.crop((0, 0, third, out.height))
+        right = out.crop((out.width - third, 0, out.width, out.height))
+        assert min(left.getdata()) < 128 and min(right.getdata()) < 128
+
+
+def test_train_dataset_augments_by_default_and_can_be_disabled(tiny_dataset):
+    cs = Charset.from_texts(["abcd"])
+    m = tiny_dataset / "train.jsonl"
+    assert LineDataset(m, cs, 32, train=True).augment
+    assert not LineDataset(m, cs, 32, train=True, augment=False).augment
+    assert not LineDataset(m, cs, 32).augment

@@ -36,8 +36,8 @@ def test_bad_line_reports_location(tmp_path):
 def test_export_split_writes_grayscale_pngs_and_samples(tmp_path):
     samples = export_split(_rows(["one", "two"]), tmp_path, "iam", "test", "latin", "repo")
     assert [s.id for s in samples] == ["iam-test-000000", "iam-test-000001"]
-    img = Image.open(samples[0].image_path(tmp_path))
-    assert img.mode == "L" and img.size == (40, 12)
+    with Image.open(samples[0].image_path(tmp_path)) as img:
+        assert img.mode == "L" and img.size == (40, 12)
     assert samples[1].text == "two" and samples[1].source == "repo"
 
 

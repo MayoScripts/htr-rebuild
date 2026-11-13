@@ -50,7 +50,7 @@ def predict(
         per = (time.perf_counter() - t0) / len(ids)
         out += [
             {"id": i, "text": t, "confidence": round(c, 4), "seconds": per}
-            for i, t, c in zip(ids, texts, confs)
+            for i, t, c in zip(ids, texts, confs, strict=True)
         ]
     return out
 

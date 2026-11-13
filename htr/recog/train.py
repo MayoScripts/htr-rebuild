@@ -32,6 +32,17 @@ from htr.recog.infer import decode_batch, pick_device
 from htr.recog.model import CRNN
 
 
+def make_logger(path: Path):
+    """print() that also appends to runs/<name>/train.log (readable while training)."""
+
+    def log(msg: str) -> None:
+        print(msg, flush=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {msg}\n")
+
+    return log
+
+
 def ctc_loss_fn(device: torch.device):
     ctc = nn.CTCLoss(blank=0, zero_infinity=True)
 
@@ -75,6 +86,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="auto")
     p.add_argument("--resume", action="store_true", help="continue from runs/<name>/last.pt")
+    p.add_argument(
+        "--no-augment", action="store_true", help="disable training augmentation (ablation)"
+    )
     args = p.parse_args(argv)
 
     random.seed(args.seed)
@@ -83,13 +97,21 @@ def main(argv: list[str] | None = None) -> None:
     device = pick_device(args.device)
     run = Path(args.out) / args.name
     run.mkdir(parents=True, exist_ok=True)
+    log = make_logger(run / "train.log")
     data = Path(args.data)
 
     charset = Charset.from_texts(s.text for s in read_manifest(data / "train.jsonl"))
     charset.save(run / "charset.json")
     (run / "config.json").write_text(json.dumps(vars(args), indent=2))
 
-    train_ds = LineDataset(data / "train.jsonl", charset, args.height, train=True, limit=args.limit)
+    train_ds = LineDataset(
+        data / "train.jsonl",
+        charset,
+        args.height,
+        train=True,
+        limit=args.limit,
+        augment=not args.no_augment,
+    )
     val_ds = LineDataset(data / "val.jsonl", charset, args.height, limit=args.limit)
     loader_kw = {
         "collate_fn": collate,
@@ -122,10 +144,10 @@ def main(argv: list[str] | None = None) -> None:
         opt.load_state_dict(ck["opt"])
         sched.load_state_dict(ck["sched"])
         start, best, stale = ck["epoch"] + 1, ck["best"], ck["stale"]
-        print(f"resumed from epoch {ck['epoch']} (best val CER {best:.4f})")
+        log(f"resumed from epoch {ck['epoch']} (best val CER {best:.4f})")
 
     n_params = sum(p.numel() for p in model.parameters())
-    print(
+    log(
         f"device={device} params={n_params / 1e6:.2f}M classes={len(charset)} train={len(train_ds)} val={len(val_ds)}"
     )
 
@@ -184,15 +206,15 @@ def main(argv: list[str] | None = None) -> None:
             },
             run / "last.pt",
         )
-        print(
+        log(
             f"epoch {epoch:3d}  loss {row['train_loss']:.3f}  val CER {val['cer'] * 100:6.2f}%  "
             f"WER {val['wer'] * 100:6.2f}%  lr {row['lr']:.1e}  {row['seconds']}s{'  *best' if improved else ''}"
         )
         if stale >= args.patience:
-            print(f"early stop: no val CER improvement for {args.patience} epochs")
+            log(f"early stop: no val CER improvement for {args.patience} epochs")
             break
 
-    print(f"best val CER {best * 100:.2f}% -> {run / 'best.pt'}")
+    log(f"best val CER {best * 100:.2f}% -> {run / 'best.pt'}")
 
 
 if __name__ == "__main__":
