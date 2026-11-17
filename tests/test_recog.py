@@ -66,12 +66,15 @@ def tiny_dataset(tmp_path):
     return tmp_path
 
 
-def test_collate_pads_to_widest(tiny_dataset):
+def test_collate_pads_to_widest_or_multiple(tiny_dataset):
     cs = Charset.from_texts(["abcd"])
     ds = LineDataset(tiny_dataset / "train.jsonl", cs, height=32)
     x, widths, targets, tlens, ids = collate([ds[0], ds[1]])
     assert x.shape[:3] == (2, 1, 32) and x.shape[3] == int(widths.max())
     assert targets.numel() == int(tlens.sum()) and len(ids) == 2
+    x32, w32, *_ = collate([ds[0], ds[1]], pad_multiple=32)
+    assert x32.shape[3] % 32 == 0 and x32.shape[3] >= int(w32.max())
+    assert (w32 == widths).all()  # true widths unchanged -> CTC lengths unaffected
 
 
 def test_model_can_overfit_a_tiny_batch(tiny_dataset):
@@ -120,8 +123,10 @@ def test_train_predict_score_end_to_end(tiny_dataset, tmp_path):
         ]
     )
     run = runs / "t"
-    assert (run / "best.pt").exists() and len((run / "metrics.jsonl").read_text().splitlines()) == 2
-    assert "val CER" in (run / "train.log").read_text()
+    assert (run / "best.pt").exists() and len(
+        (run / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+    ) == 2
+    assert "val CER" in (run / "train.log").read_text(encoding="utf-8")
 
     preds = predict.predict(
         str(run / "best.pt"), str(tiny_dataset / "test.jsonl"), device_name="cpu", workers=0
@@ -130,7 +135,7 @@ def test_train_predict_score_end_to_end(tiny_dataset, tmp_path):
     assert all(0.0 <= p["confidence"] <= 1.0 and p["seconds"] >= 0 for p in preds)
 
     pfile = tmp_path / "preds.jsonl"
-    pfile.write_text("".join(json.dumps(p) + "\n" for p in preds))
+    pfile.write_text("".join(json.dumps(p) + "\n" for p in preds), encoding="utf-8")
     r = evaluate(tiny_dataset / "test.jsonl", pfile)
     assert r["missing_predictions"] == 0 and r["cer"] >= 0.0
 
@@ -158,7 +163,7 @@ def test_train_predict_score_end_to_end(tiny_dataset, tmp_path):
             "--resume",
         ]
     )
-    assert len((run / "metrics.jsonl").read_text().splitlines()) == 3
+    assert len((run / "metrics.jsonl").read_text(encoding="utf-8").splitlines()) == 3
 
 
 def test_augmented_image_keeps_height_and_range(tiny_dataset):
@@ -195,3 +200,17 @@ def test_train_dataset_augments_by_default_and_can_be_disabled(tiny_dataset):
     assert LineDataset(m, cs, 32, train=True).augment
     assert not LineDataset(m, cs, 32, train=True, augment=False).augment
     assert not LineDataset(m, cs, 32).augment
+
+
+def test_augment_path_shrinks_tall_images_first(tmp_path):
+    import random
+
+    tall = Image.new("L", (900, 300), 255)
+    draw = ImageDraw.Draw(tall)
+    for x in range(60, 840, 120):  # pen-like strokes ~12 px wide, like a 300 px tall scan
+        draw.line([(x, 60), (x + 60, 240)], fill=0, width=12)
+    p = tmp_path / "tall.png"
+    tall.save(p)
+    for seed in range(10):
+        arr = load_image(p, 64, rng=random.Random(seed))
+        assert arr.shape[0] == 64 and arr.max() > 0.3  # still has ink after shrink + augment

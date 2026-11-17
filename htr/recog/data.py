@@ -13,6 +13,8 @@ from torch.utils.data import Dataset, Sampler
 from htr.data.manifest import Sample, read_manifest
 from htr.recog.charset import Charset
 
+PAD_MULTIPLE = 32
+
 
 def augment(im: Image.Image, rng: random.Random) -> Image.Image:
     """Random training-time distortions on a grayscale image (dark ink on white paper).
@@ -54,6 +56,11 @@ def load_image(
         im = im.convert("L")
         stretch = 1.0
         if rng is not None:
+            # Shrink before augmenting: filters on full-res scans (Hindi ~290 px tall) cost
+            # ~3.5x more CPU and starved the GPU. 2x target height keeps strokes detailed.
+            aug_h = 2 * height
+            if im.height > aug_h:
+                im = im.resize((max(8, round(im.width * aug_h / im.height)), aug_h), Image.BOX)
             im = augment(im, rng)
             stretch = rng.uniform(0.8, 1.2)  # horizontal stretch
         w = max(8, min(max_width, round(im.width * height / im.height * stretch)))
@@ -104,10 +111,16 @@ class LineDataset(Dataset):
         )
 
 
-def collate(batch):
-    """Pad images to the widest in the batch (paper = 0 after inversion)."""
+def collate(batch, pad_multiple: int = 1):
+    """Pad images to the widest in the batch (paper = 0 after inversion).
+
+    Training rounds the width up to a multiple of PAD_MULTIPLE so cuDNN sees fewer
+    distinct shapes; eval/predict keep exact widths so scores stay comparable.
+    """
     imgs, labels, ids = zip(*batch, strict=True)
-    h, w = imgs[0].shape[0], max(im.shape[1] for im in imgs)
+    h = imgs[0].shape[0]
+    w = max(im.shape[1] for im in imgs)
+    w = -(-w // pad_multiple) * pad_multiple
     x = torch.zeros(len(imgs), 1, h, w)
     for k, im in enumerate(imgs):
         x[k, 0, :, : im.shape[1]] = im

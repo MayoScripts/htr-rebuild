@@ -80,5 +80,5 @@ def test_cli_writes_json(manifest, tmp_path, capsys):
             str(out),
         ]
     )
-    assert json.loads(out.read_text())["cer"] == 0.0
+    assert json.loads(out.read_text(encoding="utf-8"))["cer"] == 0.0
     assert "| oracle |" in capsys.readouterr().out

@@ -88,7 +88,9 @@ def prepare(name: str, root: Path | str = "data", limit: int | None = None) -> d
         report["splits"][split] = stats
         print(f"[{name}] {split}: {stats['n']} samples -> {out_dir / (split + '.jsonl')}")
 
-    (out_dir / "DATASET.json").write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    (out_dir / "DATASET.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
     return report
 
 

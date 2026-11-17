@@ -39,7 +39,7 @@ class Charset:
         return "".join(out)
 
     def save(self, path: Path | str) -> None:
-        Path(path).write_text(json.dumps(self.chars, ensure_ascii=False))
+        Path(path).write_text(json.dumps(self.chars, ensure_ascii=False), encoding="utf-8")
 
     @classmethod
     def load(cls, path: Path | str) -> Charset:

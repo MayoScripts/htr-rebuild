@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> None:
     print(markdown_row(r))
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(json.dumps(r, indent=2, ensure_ascii=False))
+        Path(args.out).write_text(json.dumps(r, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":

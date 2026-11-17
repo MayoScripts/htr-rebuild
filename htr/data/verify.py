@@ -154,7 +154,9 @@ def main(argv: list[str] | None = None) -> None:
     for d in args.datasets:
         root = Path(d)
         r = verify(root, args.workers)
-        (root / "VERIFY.json").write_text(json.dumps(r, indent=2, ensure_ascii=False))
+        (root / "VERIFY.json").write_text(
+            json.dumps(r, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
         status = "PASS" if r["passed"] else "FAIL"
         print(f"[{status}] {root}  failures={r['failures']}  warnings={r['warnings']}")
         for note in r["info"]:

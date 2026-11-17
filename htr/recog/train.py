@@ -15,8 +15,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import time
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -27,8 +29,8 @@ from torch.utils.data import DataLoader
 from htr.data.manifest import read_manifest
 from htr.eval.metrics import score
 from htr.recog.charset import Charset
-from htr.recog.data import LineDataset, WidthBucketSampler, collate
-from htr.recog.infer import decode_batch, pick_device
+from htr.recog.data import PAD_MULTIPLE, LineDataset, WidthBucketSampler, collate
+from htr.recog.infer import decode_batch, pick_device, sync
 from htr.recog.model import CRNN
 
 
@@ -81,7 +83,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument(
         "--patience", type=int, default=15, help="early stop after N epochs w/o val CER gain"
     )
-    p.add_argument("--workers", type=int, default=4)
+    p.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="data-loading processes (default: CPU cores - 2, max 8)",
+    )
     p.add_argument("--limit", type=int, default=None, help="cap samples per split (smoke tests)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="auto")
@@ -95,6 +102,10 @@ def main(argv: list[str] | None = None) -> None:
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
+    if args.workers is None:
+        args.workers = min(8, max(1, (os.cpu_count() or 4) - 2))
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True  # widths are padded to multiples of 32
     run = Path(args.out) / args.name
     run.mkdir(parents=True, exist_ok=True)
     log = make_logger(run / "train.log")
@@ -102,7 +113,7 @@ def main(argv: list[str] | None = None) -> None:
 
     charset = Charset.from_texts(s.text for s in read_manifest(data / "train.jsonl"))
     charset.save(run / "charset.json")
-    (run / "config.json").write_text(json.dumps(vars(args), indent=2))
+    (run / "config.json").write_text(json.dumps(vars(args), indent=2), encoding="utf-8")
 
     train_ds = LineDataset(
         data / "train.jsonl",
@@ -114,19 +125,21 @@ def main(argv: list[str] | None = None) -> None:
     )
     val_ds = LineDataset(data / "val.jsonl", charset, args.height, limit=args.limit)
     loader_kw = {
-        "collate_fn": collate,
         "num_workers": args.workers,
         "pin_memory": device.type == "cuda",
         "persistent_workers": args.workers > 0,
+        **({"prefetch_factor": 4} if args.workers > 0 else {}),
     }
     train_dl = DataLoader(
         train_ds,
         batch_sampler=WidthBucketSampler(train_ds.widths, args.batch_size, True, args.seed),
+        collate_fn=partial(collate, pad_multiple=PAD_MULTIPLE),
         **loader_kw,
     )
     val_dl = DataLoader(
         val_ds,
         batch_sampler=WidthBucketSampler(val_ds.widths, args.batch_size * 2, False),
+        collate_fn=collate,
         **loader_kw,
     )
 
@@ -148,13 +161,18 @@ def main(argv: list[str] | None = None) -> None:
 
     n_params = sum(p.numel() for p in model.parameters())
     log(
-        f"device={device} params={n_params / 1e6:.2f}M classes={len(charset)} train={len(train_ds)} val={len(val_ds)}"
+        f"device={device} params={n_params / 1e6:.2f}M classes={len(charset)} "
+        f"train={len(train_ds)} val={len(val_ds)} workers={args.workers}"
     )
 
     for epoch in range(start, args.epochs + 1):
         model.train()
-        t0, total, n = time.time(), 0.0, 0
+        t0 = time.time()
+        total = torch.zeros((), device=device)  # summed on-device: no CPU-GPU sync per batch
+        n, data_wait = 0, 0.0
+        t_fetch = time.perf_counter()
         for x, widths, targets, tlens, _ in train_dl:
+            data_wait += time.perf_counter() - t_fetch  # time the loop sat waiting for a batch
             x = x.to(device, non_blocking=True)
             with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
                 logits = model(x)
@@ -165,19 +183,28 @@ def main(argv: list[str] | None = None) -> None:
             nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             scaler.step(opt)
             scaler.update()
-            total += loss.item() * x.shape[0]
+            total += loss.detach().to(device) * x.shape[0]
             n += x.shape[0]
+            t_fetch = time.perf_counter()
+        sync(device)
+        train_seconds = time.time() - t0
 
+        t_val = time.time()
         val = evaluate(model, val_dl, charset, device)
+        val_seconds = time.time() - t_val
         sched.step(val["cer"])
         row = {
             "epoch": epoch,
-            "train_loss": total / max(n, 1),
+            "train_loss": total.item() / max(n, 1),
             **{f"val_{k}": v for k, v in val.items()},
             "lr": opt.param_groups[0]["lr"],
             "seconds": round(time.time() - t0, 1),
+            "train_seconds": round(train_seconds, 1),
+            "val_seconds": round(val_seconds, 1),
+            "data_wait_pct": round(100 * data_wait / max(train_seconds, 1e-9), 1),
+            "samples_per_sec": round(n / max(train_seconds, 1e-9), 1),
         }
-        with (run / "metrics.jsonl").open("a") as f:
+        with (run / "metrics.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
 
         improved = val["cer"] < best
@@ -208,7 +235,10 @@ def main(argv: list[str] | None = None) -> None:
         )
         log(
             f"epoch {epoch:3d}  loss {row['train_loss']:.3f}  val CER {val['cer'] * 100:6.2f}%  "
-            f"WER {val['wer'] * 100:6.2f}%  lr {row['lr']:.1e}  {row['seconds']}s{'  *best' if improved else ''}"
+            f"WER {val['wer'] * 100:6.2f}%  lr {row['lr']:.1e}  {row['seconds']}s "
+            f"(train {row['train_seconds']}s, val {row['val_seconds']}s, "
+            f"data-wait {row['data_wait_pct']}%, {row['samples_per_sec']:.0f} samples/s)"
+            f"{'  *best' if improved else ''}"
         )
         if stale >= args.patience:
             log(f"early stop: no val CER improvement for {args.patience} epochs")
