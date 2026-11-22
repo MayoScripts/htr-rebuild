@@ -3,8 +3,14 @@
     uv run python -m htr.recog.predict --ckpt runs/b0-iam/best.pt \
         --manifest data/iam/test.jsonl --out runs/b0-iam/iam-test.jsonl
 
+    # with a character n-gram LM (beam search); alpha/beta from htr.recog.lm_tune
+    uv run python -m htr.recog.predict --ckpt runs/b0-iam/best.pt \
+        --manifest data/iam/test.jsonl --out runs/b0-iam/iam-test-lm.jsonl \
+        --lm runs/lm/iam-char6.json.gz --lm-params runs/b0-iam/lm-params.json
+
 Each line: {"id", "text", "confidence", "seconds"}. Seconds = model + decode time per
-sample (batch time / batch size), excluding disk I/O.
+sample (batch time / batch size, beam search included), excluding disk I/O.
+Confidence always comes from the greedy path (post-CTC mean, see infer.decode_batch).
 """
 
 from __future__ import annotations
@@ -18,7 +24,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from htr.recog.data import LineDataset, WidthBucketSampler, collate
-from htr.recog.infer import decode_batch, load_checkpoint, pick_device, sync
+from htr.recog.infer import decode_batch, load_checkpoint, log_probs_batch, pick_device, sync
 from htr.recog.model import CRNN
 
 
@@ -30,7 +36,16 @@ def predict(
     device_name: str = "auto",
     workers: int = 2,
     limit: int | None = None,
+    lm_path: str | None = None,
+    alpha: float = 0.5,
+    beta: float = 1.0,
+    beam: int = 16,
 ):
+    lm = None
+    if lm_path:
+        from htr.recog.lm import CharNGramLM, ctc_beam_search  # numpy-only, loaded on demand
+
+        lm = CharNGramLM.load(lm_path)
     device = pick_device(device_name)
     model, charset, cfg = load_checkpoint(ckpt, device)
     ds = LineDataset(manifest, charset, cfg["height"], limit=limit)
@@ -45,7 +60,13 @@ def predict(
         sync(device)
         t0 = time.perf_counter()
         logits = model(x.to(device))
-        texts, confs = decode_batch(logits, CRNN.output_lengths(widths), charset)
+        lengths = CRNN.output_lengths(widths)
+        texts, confs = decode_batch(logits, lengths, charset)
+        if lm is not None:
+            texts = [
+                ctc_beam_search(lp, charset.chars, lm, alpha=alpha, beta=beta, beam_width=beam)[0]
+                for lp in log_probs_batch(logits, lengths)
+            ]
         sync(device)
         per = (time.perf_counter() - t0) / len(ids)
         out += [
@@ -64,9 +85,28 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--device", default="auto")
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--limit", type=int, default=None, help="first N samples only (smoke tests)")
+    p.add_argument("--lm", default=None, help="character n-gram LM (.json.gz) for beam search")
+    p.add_argument(
+        "--lm-params", default=None, help="JSON with tuned alpha/beta (htr.recog.lm_tune)"
+    )
+    p.add_argument("--alpha", type=float, default=0.5, help="LM weight")
+    p.add_argument("--beta", type=float, default=1.0, help="per-character insertion bonus")
+    p.add_argument("--beam", type=int, default=16)
     args = p.parse_args(argv)
+    if args.lm_params:
+        tuned = json.loads(Path(args.lm_params).read_text(encoding="utf-8"))
+        args.alpha, args.beta = tuned["alpha"], tuned["beta"]
     preds = predict(
-        args.ckpt, args.manifest, args.batch_size, args.device, args.workers, args.limit
+        args.ckpt,
+        args.manifest,
+        args.batch_size,
+        args.device,
+        args.workers,
+        args.limit,
+        lm_path=args.lm,
+        alpha=args.alpha,
+        beta=args.beta,
+        beam=args.beam,
     )
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:

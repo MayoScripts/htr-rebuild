@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> None:
         "--workers",
         type=int,
         default=None,
-        help="data-loading processes (default: CPU cores - 2, max 8)",
+        help="data-loading processes (default: half the CPU cores, max 8)",
     )
     p.add_argument("--limit", type=int, default=None, help="cap samples per split (smoke tests)")
     p.add_argument("--seed", type=int, default=0)
@@ -96,6 +96,19 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument(
         "--no-augment", action="store_true", help="disable training augmentation (ablation)"
     )
+    p.add_argument(
+        "--min-delta",
+        type=float,
+        default=0.005,
+        help="relative val-CER gain needed to count as a new best (0.005 = 0.5%%)",
+    )
+    p.add_argument(
+        "--pool", choices=["avg", "max"], default="avg", help="height collapse (B0: avg)"
+    )
+    p.add_argument("--ctc-shortcut", action="store_true", help="auxiliary CTC head on CNN features")
+    p.add_argument(
+        "--shortcut-weight", type=float, default=0.1, help="weight of the shortcut CTC loss"
+    )
     args = p.parse_args(argv)
 
     random.seed(args.seed)
@@ -103,7 +116,7 @@ def main(argv: list[str] | None = None) -> None:
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
     if args.workers is None:
-        args.workers = min(8, max(1, (os.cpu_count() or 4) - 2))
+        args.workers = min(8, max(1, (os.cpu_count() or 4) // 2))
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True  # widths are padded to multiples of 32
     run = Path(args.out) / args.name
@@ -128,7 +141,6 @@ def main(argv: list[str] | None = None) -> None:
         "num_workers": args.workers,
         "pin_memory": device.type == "cuda",
         "persistent_workers": args.workers > 0,
-        **({"prefetch_factor": 4} if args.workers > 0 else {}),
     }
     train_dl = DataLoader(
         train_ds,
@@ -143,7 +155,9 @@ def main(argv: list[str] | None = None) -> None:
         **loader_kw,
     )
 
-    model = CRNN(len(charset), args.height, args.hidden).to(device)
+    model = CRNN(
+        len(charset), args.height, args.hidden, pool=args.pool, ctc_shortcut=args.ctc_shortcut
+    ).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="min", factor=0.5, patience=5)
     use_amp = device.type == "cuda"
@@ -175,8 +189,11 @@ def main(argv: list[str] | None = None) -> None:
             data_wait += time.perf_counter() - t_fetch  # time the loop sat waiting for a batch
             x = x.to(device, non_blocking=True)
             with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
-                logits = model(x)
-            loss = loss_fn(logits, CRNN.output_lengths(widths), targets, tlens)
+                logits, aux = model(x, return_shortcut=True)
+            out_lens = CRNN.output_lengths(widths)
+            loss = loss_fn(logits, out_lens, targets, tlens)
+            if aux is not None:
+                loss = loss + args.shortcut_weight * loss_fn(aux, out_lens, targets, tlens)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
@@ -207,7 +224,9 @@ def main(argv: list[str] | None = None) -> None:
         with (run / "metrics.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
 
-        improved = val["cer"] < best
+        # A new best must beat the old one by min_delta (relative): stops one-character noise
+        # wins from resetting early stopping and replacing a checkpoint that's just as good.
+        improved = val["cer"] < best * (1 - args.min_delta)
         if improved:
             best, stale = val["cer"], 0
             torch.save(

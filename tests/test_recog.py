@@ -214,3 +214,125 @@ def test_augment_path_shrinks_tall_images_first(tmp_path):
     for seed in range(10):
         arr = load_image(p, 64, rng=random.Random(seed))
         assert arr.shape[0] == 64 and arr.max() > 0.3  # still has ink after shrink + augment
+
+
+def test_max_pool_and_ctc_shortcut_shapes():
+    model = CRNN(n_classes=10, pool="max", ctc_shortcut=True)
+    out, aux = model(torch.zeros(2, 1, 64, 200), return_shortcut=True)
+    assert out.shape == aux.shape == (50, 2, 10)
+    assert model(torch.zeros(1, 1, 64, 64)).shape == (16, 1, 10)  # default call: logits only
+
+
+def test_no_shortcut_returns_none_and_bad_pool_rejected():
+    _, aux = CRNN(n_classes=10)(torch.zeros(1, 1, 64, 64), return_shortcut=True)
+    assert aux is None
+    with pytest.raises(ValueError):
+        CRNN(10, pool="median")
+
+
+def test_confidence_ignores_confident_blank_frames():
+    from htr.recog.infer import decode_batch
+
+    cs = Charset(["a"])
+    # 4 frames: blank (p~1), 'a' (p=0.6), blank (p~1), blank (p~1)
+    probs = torch.tensor([[0.99, 0.01], [0.4, 0.6], [0.99, 0.01], [0.99, 0.01]])
+    logits = probs.log().unsqueeze(1)  # (T, B=1, C)
+    texts, confs = decode_batch(logits, torch.tensor([4]), cs)
+    assert texts == ["a"] and confs[0] == pytest.approx(0.6, abs=1e-4)
+
+
+def test_log_probs_batch_rows_are_normalized():
+    from htr.recog.infer import log_probs_batch
+
+    lps = log_probs_batch(torch.randn(20, 2, 7), torch.tensor([20, 9]))
+    assert lps[0].shape == (20, 7) and lps[1].shape == (9, 7)
+    assert abs(float(torch.tensor(lps[1]).exp().sum(1).mean()) - 1.0) < 1e-5
+
+
+def test_b0_checkpoint_without_new_config_keys_still_loads(tmp_path):
+    from htr.recog.infer import load_checkpoint
+
+    cs = Charset(["a", "b"])
+    model = CRNN(len(cs), height=32, hidden=16)
+    torch.save(
+        {"model": model.state_dict(), "charset": cs.chars, "config": {"height": 32, "hidden": 16}},
+        tmp_path / "b0.pt",
+    )
+    loaded, _, _ = load_checkpoint(tmp_path / "b0.pt", torch.device("cpu"))
+    assert loaded.pool == "avg" and loaded.shortcut is None
+
+
+def test_train_with_max_pool_and_shortcut_end_to_end(tiny_dataset, tmp_path):
+    from htr.recog import predict, train
+    from htr.recog.infer import load_checkpoint
+
+    runs = tmp_path / "runs"
+    train.main(
+        [
+            "--data",
+            str(tiny_dataset),
+            "--name",
+            "bp",
+            "--out",
+            str(runs),
+            "--epochs",
+            "1",
+            "--batch-size",
+            "4",
+            "--height",
+            "32",
+            "--hidden",
+            "32",
+            "--workers",
+            "0",
+            "--device",
+            "cpu",
+            "--pool",
+            "max",
+            "--ctc-shortcut",
+        ]
+    )
+    model, _, cfg = load_checkpoint(runs / "bp" / "best.pt", torch.device("cpu"))
+    assert cfg["pool"] == "max" and cfg["ctc_shortcut"] and model.shortcut is not None
+    preds = predict.predict(
+        str(runs / "bp" / "best.pt"), str(tiny_dataset / "test.jsonl"), device_name="cpu", workers=0
+    )
+    assert len(preds) == 2
+
+
+def test_noise_level_gain_does_not_count_as_new_best(tiny_dataset, tmp_path, monkeypatch):
+    """With min-delta, a 0.02% relative 'improvement' must not reset early stopping."""
+    from htr.recog import train
+
+    cers = iter([0.0630410, 0.0630280, 0.0631, 0.0629])  # 74 -> 87-style tie, then noise
+    monkeypatch.setattr(
+        train, "evaluate", lambda *a, **k: {"cer": next(cers), "wer": 0.25, "exact_match": 0.7}
+    )
+    runs = tmp_path / "runs"
+    train.main(
+        [
+            "--data",
+            str(tiny_dataset),
+            "--name",
+            "md",
+            "--out",
+            str(runs),
+            "--epochs",
+            "4",
+            "--batch-size",
+            "4",
+            "--height",
+            "32",
+            "--hidden",
+            "16",
+            "--workers",
+            "0",
+            "--device",
+            "cpu",
+            "--patience",
+            "3",
+        ]
+    )
+    log = (runs / "md" / "train.log").read_text(encoding="utf-8")
+    assert log.count("*best") == 1  # only epoch 1; later tiny gains are ignored
+    assert "early stop" in log

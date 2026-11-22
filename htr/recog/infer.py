@@ -30,22 +30,43 @@ def sync(device: torch.device) -> None:
 
 @torch.no_grad()
 def decode_batch(logits: torch.Tensor, lengths: torch.Tensor, charset: Charset):
-    """Greedy CTC decode. Returns (texts, confidences); confidence = mean max-prob per frame."""
+    """Greedy CTC decode. Returns (texts, confidences).
+
+    Confidence = mean max-probability over the frames that *emit* a character (argmax is
+    not blank and not a repeat of the previous frame), which tracks recognition quality
+    better than averaging all frames, since blank frames are almost always confident
+    (Tarride et al. 2024). Empty predictions fall back to the all-frame mean.
+    """
     probs = logits.float().softmax(2)  # (T, B, C)
     best_p, best_i = probs.max(2)
     texts, confs = [], []
     for b in range(logits.shape[1]):
         n = int(lengths[b])
-        texts.append(charset.decode_greedy(best_i[:n, b].tolist()))
-        confs.append(float(best_p[:n, b].mean()))
+        ids, ps = best_i[:n, b], best_p[:n, b]
+        texts.append(charset.decode_greedy(ids.tolist()))
+        prev = torch.cat([ids.new_full((1,), -1), ids[:-1]])
+        emit = (ids != 0) & (ids != prev)
+        confs.append(float(ps[emit].mean() if emit.any() else ps.mean()))
     return texts, confs
+
+
+def log_probs_batch(logits: torch.Tensor, lengths: torch.Tensor) -> list:
+    """Per-sample (T_b, C) float32 numpy log-probabilities, for beam search / LM decoding."""
+    lp = logits.float().log_softmax(2).cpu().numpy()
+    return [lp[: int(lengths[b]), b, :] for b in range(lp.shape[1])]
 
 
 def load_checkpoint(path: Path | str, device: torch.device):
     ckpt = torch.load(path, map_location=device, weights_only=False)
     charset = Charset(ckpt["charset"])
     cfg = ckpt["config"]
-    model = CRNN(len(charset), height=cfg["height"], hidden=cfg["hidden"]).to(device)
+    model = CRNN(
+        len(charset),
+        height=cfg["height"],
+        hidden=cfg["hidden"],
+        pool=cfg.get("pool", "avg"),  # older checkpoints (B0) predate these options
+        ctc_shortcut=cfg.get("ctc_shortcut", False),
+    ).to(device)
     model.load_state_dict(ckpt["model"])
     model.eval()
     return model, charset, cfg

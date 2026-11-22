@@ -24,8 +24,21 @@ def _block(cin: int, cout: int, pool: tuple[int, int] | None) -> list[nn.Module]
 
 
 class CRNN(nn.Module):
-    def __init__(self, n_classes: int, height: int = 64, hidden: int = 256, dropout: float = 0.25):
+    def __init__(
+        self,
+        n_classes: int,
+        height: int = 64,
+        hidden: int = 256,
+        dropout: float = 0.25,
+        pool: str = "avg",
+        ctc_shortcut: bool = False,
+    ):
+        """pool: how the CNN's remaining height is collapsed ("avg" = B0, "max" = best practice).
+        ctc_shortcut: extra 1D-conv CTC head on the CNN features, used only as a training
+        signal (Retsinas et al. 2022); costs nothing at inference."""
         super().__init__()
+        if pool not in ("avg", "max"):
+            raise ValueError("pool must be 'avg' or 'max'")
         if height % 32:
             raise ValueError("height must be a multiple of 32")
         self.cnn = nn.Sequential(
@@ -37,16 +50,26 @@ class CRNN(nn.Module):
             *_block(512, 512, (2, 1)),  # H/16
             *_block(512, 512, (2, 1)),  # H/32
         )
-        self.collapse = nn.AdaptiveAvgPool2d((1, None))  # remaining height -> 1
+        self.pool = pool
+        self.collapse = (  # remaining height -> 1
+            nn.AdaptiveAvgPool2d((1, None)) if pool == "avg" else nn.AdaptiveMaxPool2d((1, None))
+        )
+        self.shortcut = (
+            nn.Conv1d(512, n_classes, kernel_size=3, padding=1) if ctc_shortcut else None
+        )
         self.rnn = nn.LSTM(512, hidden, num_layers=2, bidirectional=True, dropout=dropout)
         self.dropout = nn.Dropout(dropout)
         self.head = nn.Linear(2 * hidden, n_classes)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, return_shortcut: bool = False):
+        """Returns (T, B, C) logits; with return_shortcut=True also the shortcut logits (or None)."""
         f = self.collapse(self.cnn(x)).squeeze(2)  # (B, 512, T)
-        f = f.permute(2, 0, 1)  # (T, B, 512)
-        f, _ = self.rnn(f)
-        return self.head(self.dropout(f))  # (T, B, C) logits
+        aux = None
+        if return_shortcut and self.shortcut is not None:
+            aux = self.shortcut(f).permute(2, 0, 1)  # (T, B, C)
+        g, _ = self.rnn(f.permute(2, 0, 1))  # (T, B, 2H)
+        out = self.head(self.dropout(g))
+        return (out, aux) if return_shortcut else out
 
     @staticmethod
     def output_lengths(widths: torch.Tensor) -> torch.Tensor:
