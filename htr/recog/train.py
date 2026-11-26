@@ -13,10 +13,12 @@ config.json, metrics.jsonl (one line per epoch).
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
 import random
+import sys
 import time
 from functools import partial
 from pathlib import Path
@@ -172,6 +174,9 @@ def main(argv: list[str] | None = None) -> None:
         sched.load_state_dict(ck["sched"])
         start, best, stale = ck["epoch"] + 1, ck["best"], ck["stale"]
         log(f"resumed from epoch {ck['epoch']} (best val CER {best:.4f})")
+        if stale >= args.patience:
+            log(f"run already early-stopped (no improvement for {stale} epochs); nothing to do")
+            return
 
     n_params = sum(p.numel() for p in model.parameters())
     log(
@@ -265,6 +270,20 @@ def main(argv: list[str] | None = None) -> None:
 
     log(f"best val CER {best * 100:.2f}% -> {run / 'best.pt'}")
 
+    # Shut persistent loader workers down while the interpreter is still healthy: on Windows,
+    # leaving them to interpreter teardown alongside CUDA crashed the process (0xC0000409)
+    # after training had already finished and saved everything.
+    del train_dl, val_dl
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+
 
 if __name__ == "__main__":
     main()
+    if sys.platform == "win32":
+        # Belt and braces: all files are closed by now, so skip the flaky teardown entirely.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)

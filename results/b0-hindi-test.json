@@ -1,0 +1,15 @@
+{
+  "label": "B0 CRNN-CTC (Hindi)",
+  "manifest": "data/hindi/test.jsonl",
+  "predictions": "runs/b0-hindi/hindi-test.jsonl",
+  "cer": 0.04231591218185351,
+  "wer": 0.1828424897039397,
+  "exact_match": 0.8171575102960603,
+  "n_samples": 12869,
+  "char_edits": 3267,
+  "ref_chars": 77205,
+  "word_edits": 2353,
+  "ref_words": 12869,
+  "missing_predictions": 0,
+  "seconds_per_sample": 0.00335316974123803
+}

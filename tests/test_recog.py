@@ -336,3 +336,38 @@ def test_noise_level_gain_does_not_count_as_new_best(tiny_dataset, tmp_path, mon
     log = (runs / "md" / "train.log").read_text(encoding="utf-8")
     assert log.count("*best") == 1  # only epoch 1; later tiny gains are ignored
     assert "early stop" in log
+
+
+def test_resume_of_finished_run_is_a_no_op(tiny_dataset, tmp_path):
+    from htr.recog import train
+
+    args = [
+        "--data",
+        str(tiny_dataset),
+        "--name",
+        "fin",
+        "--out",
+        str(tmp_path / "runs"),
+        "--epochs",
+        "3",
+        "--batch-size",
+        "4",
+        "--height",
+        "32",
+        "--hidden",
+        "16",
+        "--workers",
+        "0",
+        "--device",
+        "cpu",
+        "--patience",
+        "1",
+        "--min-delta",
+        "0.99",
+    ]
+    train.main(args)  # min-delta 0.99: nothing after epoch 1 counts -> stops after epoch 2
+    metrics = tmp_path / "runs" / "fin" / "metrics.jsonl"
+    n = len(metrics.read_text(encoding="utf-8").splitlines())
+    train.main([*args, "--resume"])
+    assert len(metrics.read_text(encoding="utf-8").splitlines()) == n  # no extra epoch
+    assert "nothing to do" in (tmp_path / "runs" / "fin" / "train.log").read_text(encoding="utf-8")
