@@ -371,3 +371,68 @@ def test_resume_of_finished_run_is_a_no_op(tiny_dataset, tmp_path):
     train.main([*args, "--resume"])
     assert len(metrics.read_text(encoding="utf-8").splitlines()) == n  # no extra epoch
     assert "nothing to do" in (tmp_path / "runs" / "fin" / "train.log").read_text(encoding="utf-8")
+
+
+def test_width_stride_2_doubles_frames():
+    model = CRNN(n_classes=10, width_stride=2)
+    assert model(torch.zeros(2, 1, 64, 200)).shape == (100, 2, 10)
+    assert CRNN.output_lengths(torch.tensor([200, 7]), 2).tolist() == [100, 3]
+    with pytest.raises(ValueError):
+        CRNN(10, width_stride=3)
+
+
+def test_margin_adds_blank_columns(tiny_dataset):
+    cs = Charset.from_texts(["abcd"])
+    plain = LineDataset(tiny_dataset / "val.jsonl", cs, height=32)
+    padded = LineDataset(tiny_dataset / "val.jsonl", cs, height=32, margin=8)
+    assert [w + 16 for w in plain.widths] == padded.widths
+    img = padded[0][0]
+    assert img.shape[1] == plain[0][0].shape[1] + 16
+    assert float(img[:, :8].abs().sum()) == 0 and float(img[:, -8:].abs().sum()) == 0
+
+
+def test_train_fraction_is_a_seeded_subset(tiny_dataset):
+    cs = Charset.from_texts(["abcd"])
+    m = tiny_dataset / "train.jsonl"
+    half = LineDataset(m, cs, 32, fraction=0.5, seed=3)
+    again = LineDataset(m, cs, 32, fraction=0.5, seed=3)
+    full = LineDataset(m, cs, 32)
+    assert len(half) == len(full) // 2
+    assert [s.id for s in half.samples] == [s.id for s in again.samples]
+    assert {s.id for s in half.samples} <= {s.id for s in full.samples}
+    with pytest.raises(ValueError):
+        LineDataset(m, cs, 32, fraction=0)
+
+
+def test_b1_options_train_load_and_dump_logprobs(tiny_dataset, tmp_path):
+    import numpy as np
+
+    from htr.recog import predict, train
+    from htr.recog.infer import load_checkpoint
+
+    runs = tmp_path / "runs"
+    train.main(
+        [
+            "--data", str(tiny_dataset), "--name", "b1", "--out", str(runs),
+            "--epochs", "1", "--batch-size", "4", "--height", "32", "--hidden", "16",
+            "--workers", "0", "--device", "cpu",
+            "--width-stride", "2", "--margin", "8", "--train-fraction", "0.5",
+        ]
+    )  # fmt: skip
+    model, cs, cfg = load_checkpoint(runs / "b1" / "best.pt", torch.device("cpu"))
+    assert model.width_stride == 2 and cfg["margin"] == 8 and cfg["train_fraction"] == 0.5
+    npz = tmp_path / "lp.npz"
+    preds = predict.predict(
+        str(runs / "b1" / "best.pt"),
+        str(tiny_dataset / "test.jsonl"),
+        device_name="cpu",
+        workers=0,
+        save_logprobs=str(npz),
+    )
+    with np.load(npz) as z:
+        assert list(z["_charset"]) == cs.chars
+        ds = LineDataset(tiny_dataset / "test.jsonl", cs, 32, margin=8)
+        width = {s.id: w for s, w in zip(ds.samples, ds.widths, strict=True)}
+        for p in preds:
+            assert z[p["id"]].shape == (width[p["id"]] // 2, len(cs))
+            assert z[p["id"]].dtype == np.float16

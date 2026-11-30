@@ -50,6 +50,7 @@ def load_image(
     height: int,
     rng: random.Random | None = None,
     max_width: int = 4096,
+    margin: int = 0,
 ) -> np.ndarray:
     """Grayscale -> (augment if rng given) -> resize to fixed height -> invert (ink ~1, paper ~0)."""
     with Image.open(path) as im:
@@ -73,7 +74,10 @@ def load_image(
             noise = np.random.default_rng(rng.getrandbits(32)).normal(0, 0.03, arr.shape)
             arr = arr + noise.astype(np.float32)
         arr = np.clip(arr, 0.0, 1.0)
-    return 1.0 - arr
+    arr = 1.0 - arr
+    if margin:  # blank columns at both ends, so the first/last character get their own frames
+        arr = np.pad(arr, ((0, 0), (margin, margin)))
+    return arr
 
 
 class LineDataset(Dataset):
@@ -85,9 +89,20 @@ class LineDataset(Dataset):
         train: bool = False,
         limit: int | None = None,
         augment: bool | None = None,
+        margin: int = 0,
+        fraction: float | None = None,
+        seed: int = 0,
     ):
+        """fraction: keep a seeded random subset of the samples (learning curves)."""
         self.root = Path(manifest).parent
         self.samples: list[Sample] = read_manifest(manifest)[:limit]
+        if fraction is not None:
+            if not 0 < fraction <= 1:
+                raise ValueError("fraction must be in (0, 1]")
+            k = max(1, round(len(self.samples) * fraction))
+            keep = sorted(random.Random(seed).sample(range(len(self.samples)), k))
+            self.samples = [self.samples[i] for i in keep]
+        self.margin = margin
         self.charset, self.height, self.train = charset, height, train
         self.augment = train if augment is None else augment  # augment train data by default
         self.widths = [self._scaled_width(s) for s in self.samples]
@@ -95,7 +110,7 @@ class LineDataset(Dataset):
 
     def _scaled_width(self, s: Sample) -> int:
         with Image.open(s.image_path(self.root)) as im:  # header only, no decode
-            return round(im.width * self.height / im.height)
+            return round(im.width * self.height / im.height) + 2 * self.margin
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -103,7 +118,7 @@ class LineDataset(Dataset):
     def __getitem__(self, i: int):
         s = self.samples[i]
         rng = random.Random(random.getrandbits(64)) if self.augment else None
-        img = load_image(s.image_path(self.root), self.height, rng)
+        img = load_image(s.image_path(self.root), self.height, rng, margin=self.margin)
         return (
             torch.from_numpy(img),
             torch.tensor(self.charset.encode(s.text), dtype=torch.long),

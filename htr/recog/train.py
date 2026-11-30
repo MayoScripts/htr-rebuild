@@ -65,7 +65,7 @@ def evaluate(model, loader, charset, device) -> dict:
     refs, hyps = [], []
     for x, widths, _, _, ids in loader:
         logits = model(x.to(device))
-        texts, _ = decode_batch(logits, CRNN.output_lengths(widths), charset)
+        texts, _ = decode_batch(logits, CRNN.output_lengths(widths, model.width_stride), charset)
         hyps += texts
         refs += [loader.dataset.text_by_id[i] for i in ids]
     s = score(refs, hyps)
@@ -90,6 +90,17 @@ def main(argv: list[str] | None = None) -> None:
         type=int,
         default=None,
         help="data-loading processes (default: half the CPU cores, max 8)",
+    )
+    p.add_argument(
+        "--width-stride",
+        type=int,
+        choices=(2, 4),
+        default=4,
+        help="CNN width downsampling (4 = B0)",
+    )
+    p.add_argument("--margin", type=int, default=0, help="blank px added at both line ends")
+    p.add_argument(
+        "--train-fraction", type=float, default=None, help="random train subset; val stays whole"
     )
     p.add_argument("--limit", type=int, default=None, help="cap samples per split (smoke tests)")
     p.add_argument("--seed", type=int, default=0)
@@ -137,8 +148,13 @@ def main(argv: list[str] | None = None) -> None:
         train=True,
         limit=args.limit,
         augment=not args.no_augment,
+        margin=args.margin,
+        fraction=args.train_fraction,
+        seed=args.seed,
     )
-    val_ds = LineDataset(data / "val.jsonl", charset, args.height, limit=args.limit)
+    val_ds = LineDataset(
+        data / "val.jsonl", charset, args.height, limit=args.limit, margin=args.margin
+    )
     loader_kw = {
         "num_workers": args.workers,
         "pin_memory": device.type == "cuda",
@@ -158,7 +174,12 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     model = CRNN(
-        len(charset), args.height, args.hidden, pool=args.pool, ctc_shortcut=args.ctc_shortcut
+        len(charset),
+        args.height,
+        args.hidden,
+        pool=args.pool,
+        ctc_shortcut=args.ctc_shortcut,
+        width_stride=args.width_stride,
     ).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="min", factor=0.5, patience=5)
@@ -195,7 +216,7 @@ def main(argv: list[str] | None = None) -> None:
             x = x.to(device, non_blocking=True)
             with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
                 logits, aux = model(x, return_shortcut=True)
-            out_lens = CRNN.output_lengths(widths)
+            out_lens = CRNN.output_lengths(widths, model.width_stride)
             loss = loss_fn(logits, out_lens, targets, tlens)
             if aux is not None:
                 loss = loss + args.shortcut_weight * loss_fn(aux, out_lens, targets, tlens)

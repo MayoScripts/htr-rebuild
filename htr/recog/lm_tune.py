@@ -28,7 +28,7 @@ from htr.recog.model import CRNN
 def collect(ckpt: str, manifest: str, device_name: str = "auto", limit: int | None = None):
     device = pick_device(device_name)
     model, charset, cfg = load_checkpoint(ckpt, device)
-    ds = LineDataset(manifest, charset, cfg["height"], limit=limit)
+    ds = LineDataset(manifest, charset, cfg["height"], limit=limit, margin=cfg.get("margin", 0))
     dl = DataLoader(
         ds,
         batch_sampler=WidthBucketSampler(ds.widths, 32, shuffle=False),
@@ -38,7 +38,7 @@ def collect(ckpt: str, manifest: str, device_name: str = "auto", limit: int | No
     lps, refs, greedy = [], [], []
     for x, widths, _, _, ids in dl:
         logits = model(x.to(device))
-        lengths = CRNN.output_lengths(widths)
+        lengths = CRNN.output_lengths(widths, model.width_stride)
         lps += log_probs_batch(logits, lengths)
         greedy += decode_batch(logits, lengths, charset)[0]
         refs += [ds.text_by_id[i] for i in ids]

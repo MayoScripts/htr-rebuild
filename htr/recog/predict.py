@@ -20,6 +20,7 @@ import json
 import time
 from pathlib import Path
 
+import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
@@ -40,7 +41,10 @@ def predict(
     alpha: float = 0.5,
     beta: float = 1.0,
     beam: int = 16,
+    save_logprobs: str | None = None,
 ):
+    """save_logprobs: also write each sample's (T, C) CTC log-probs as float16 to an .npz
+    (keys = sample ids, plus "_charset"), for ensembling and offline decoding."""
     lm = None
     if lm_path:
         from htr.recog.lm import CharNGramLM, ctc_beam_search  # numpy-only, loaded on demand
@@ -48,19 +52,19 @@ def predict(
         lm = CharNGramLM.load(lm_path)
     device = pick_device(device_name)
     model, charset, cfg = load_checkpoint(ckpt, device)
-    ds = LineDataset(manifest, charset, cfg["height"], limit=limit)
+    ds = LineDataset(manifest, charset, cfg["height"], limit=limit, margin=cfg.get("margin", 0))
     dl = DataLoader(
         ds,
         batch_sampler=WidthBucketSampler(ds.widths, batch_size, shuffle=False),
         collate_fn=collate,
         num_workers=workers,
     )
-    out = []
+    out, saved = [], {}
     for x, widths, _, _, ids in dl:
         sync(device)
         t0 = time.perf_counter()
         logits = model(x.to(device))
-        lengths = CRNN.output_lengths(widths)
+        lengths = CRNN.output_lengths(widths, model.width_stride)
         texts, confs = decode_batch(logits, lengths, charset)
         if lm is not None:
             texts = [
@@ -73,6 +77,12 @@ def predict(
             {"id": i, "text": t, "confidence": round(c, 4), "seconds": per}
             for i, t, c in zip(ids, texts, confs, strict=True)
         ]
+        if save_logprobs:
+            for i, lp in zip(ids, log_probs_batch(logits, lengths), strict=True):
+                saved[i] = lp.astype(np.float16)
+    if save_logprobs:
+        Path(save_logprobs).parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(save_logprobs, _charset=np.array(charset.chars), **saved)
     return out
 
 
@@ -92,6 +102,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--alpha", type=float, default=0.5, help="LM weight")
     p.add_argument("--beta", type=float, default=1.0, help="per-character insertion bonus")
     p.add_argument("--beam", type=int, default=16)
+    p.add_argument("--save-logprobs", default=None, help="also write per-frame log-probs (.npz)")
     args = p.parse_args(argv)
     if args.lm_params:
         tuned = json.loads(Path(args.lm_params).read_text(encoding="utf-8"))
@@ -107,6 +118,7 @@ def main(argv: list[str] | None = None) -> None:
         alpha=args.alpha,
         beta=args.beta,
         beam=args.beam,
+        save_logprobs=args.save_logprobs,
     )
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:

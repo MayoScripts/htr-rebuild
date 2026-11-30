@@ -1,7 +1,8 @@
 """B0: CRNN-CTC. Same family as the 2023 legacy model (CNN -> BiLSTM -> CTC), rebuilt in PyTorch.
 
 Input (B, 1, 64, W) -> CNN downsamples height to 1 and width by 4 -> 2-layer BiLSTM
--> per-timestep class logits (T = W/4, B, C).
+-> per-timestep class logits (T = W/stride, B, C). Stride 4 is B0; stride 2 gives dense
+handwriting twice the CTC frames (B1).
 """
 
 from __future__ import annotations
@@ -32,18 +33,24 @@ class CRNN(nn.Module):
         dropout: float = 0.25,
         pool: str = "avg",
         ctc_shortcut: bool = False,
+        width_stride: int = WIDTH_STRIDE,
     ):
         """pool: how the CNN's remaining height is collapsed ("avg" = B0, "max" = best practice).
         ctc_shortcut: extra 1D-conv CTC head on the CNN features, used only as a training
-        signal (Retsinas et al. 2022); costs nothing at inference."""
+        signal (Retsinas et al. 2022); costs nothing at inference.
+        width_stride: CNN width downsampling, 4 (B0) or 2 (keeps the second pool from halving width)."""
         super().__init__()
         if pool not in ("avg", "max"):
             raise ValueError("pool must be 'avg' or 'max'")
         if height % 32:
             raise ValueError("height must be a multiple of 32")
+        if width_stride not in (2, 4):
+            raise ValueError("width_stride must be 2 or 4")
+        self.width_stride = width_stride
+        pool2 = (2, 2) if width_stride == 4 else (2, 1)  # stride 2: keep W/2 from here on
         self.cnn = nn.Sequential(
             *_block(1, 64, (2, 2)),  # H/2,  W/2
-            *_block(64, 128, (2, 2)),  # H/4,  W/4
+            *_block(64, 128, pool2),  # H/4,  W/4 (W/2 at stride 2)
             *_block(128, 256, None),
             *_block(256, 256, (2, 1)),  # H/8
             *_block(256, 512, None),
@@ -72,5 +79,5 @@ class CRNN(nn.Module):
         return (out, aux) if return_shortcut else out
 
     @staticmethod
-    def output_lengths(widths: torch.Tensor) -> torch.Tensor:
-        return torch.div(widths, WIDTH_STRIDE, rounding_mode="floor").clamp(min=1)
+    def output_lengths(widths: torch.Tensor, stride: int = WIDTH_STRIDE) -> torch.Tensor:
+        return torch.div(widths, stride, rounding_mode="floor").clamp(min=1)

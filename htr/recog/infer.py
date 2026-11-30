@@ -66,6 +66,7 @@ def load_checkpoint(path: Path | str, device: torch.device):
         hidden=cfg["hidden"],
         pool=cfg.get("pool", "avg"),  # older checkpoints (B0) predate these options
         ctc_shortcut=cfg.get("ctc_shortcut", False),
+        width_stride=cfg.get("width_stride", 4),
     ).to(device)
     model.load_state_dict(ckpt["model"])
     model.eval()
