@@ -1,0 +1,16 @@
+# Joined-script / calligraphic fonts: kept, but never rendered in ALL CAPS.
+allura
+amita
+cedarvillecursive
+dancingscript
+dawningofanewday
+greatvibes
+homemadeapple
+kristi
+labelleaurore
+marckscript
+sacramento
+satisfy
+waitingforthesunrise
+yellowtail
+zeyada
