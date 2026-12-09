@@ -50,8 +50,13 @@ def load_fonts(folder: Path | str) -> list[Font]:
     """Every .ttf under folder, with the characters its cmap covers."""
     from fontTools.ttLib import TTFont
 
+    from htr.synth.fonts import vetoed
+
+    skip = vetoed()
     fonts = []
     for p in sorted(Path(folder).rglob("*.ttf")):
+        if p.stem in skip:
+            continue
         cmap = TTFont(p, lazy=True).getBestCmap() or {}
         fonts.append(Font(p, frozenset(chr(c) for c in cmap)))
     return fonts

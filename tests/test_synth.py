@@ -66,7 +66,7 @@ def test_corpus_chunks_and_filters(tmp_path):
         "this one has a forbidden character \u00e9 inside it and many more words",
     ]
     charset = set("abcdefghijklmnopqrstuvwxyz ")
-    kept = select(paras, charset, protect, 100, random.Random(1))
+    kept = list(select(paras, charset, protect, 100, random.Random(1)))
     assert kept and all(not (ngrams(k) & protect) and set(k) <= charset for k in kept)
 
 
@@ -106,3 +106,21 @@ def test_font_stats_measure_the_test_font(font_dir):
 
     st = font_stats(load_fonts(font_dir)[0])  # a plain print font
     assert not st.caps_only and not st.joined and 20 < st.x_height < 100 and 0.05 < st.weight < 0.6
+
+
+def test_corpus_maps_typography_instead_of_rejecting():
+    from htr.synth.corpus import clean
+
+    cs = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \"'-.,")
+    para = "The bridge \u2013 built in 1931 \u2013 carried \u201cheavy\u201d trams over the wide river every day."
+    assert (
+        clean(para)
+        == 'The bridge - built in 1931 - carried "heavy" trams over the wide river every day.'
+    )
+    kept = list(select([para], cs, set(), 10, random.Random(0)))
+    assert kept and all(set(k) <= cs for k in kept)
+    hi = clean("\u091c\u0928\u0917\u0923\u0928\u093e 2011, \u0917\u093e\u0901\u0935", "hi")
+    assert (
+        hi
+        == "\u091c\u0928\u0917\u0923\u0928\u093e \u0968\u0966\u0967\u0967 \u0917\u093e\u0901\u0935"
+    )

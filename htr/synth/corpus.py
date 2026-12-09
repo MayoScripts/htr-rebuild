@@ -21,12 +21,56 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 WIKI = {"en": "20231101.en", "hi": "20231101.hi"}
+
+# Typographic characters a hand writes plainly; mapped instead of rejecting the line.
+_PLAIN = str.maketrans(
+    {
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u201e": '"',
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2212": "-",
+        "\u00a0": " ",
+        "\u2026": "...",
+    }
+)
+# Hindi model's train labels are single words: no Latin digits or punctuation, so map the
+# digits to Devanagari and drop punctuation it never saw (the label is what gets rendered).
+_HI = str.maketrans(
+    {
+        **{
+            str(d): "\u0966\u0967\u0968\u0969\u096a\u096b\u096c\u096d\u096e\u096f"[d]
+            for d in range(10)
+        },
+        **dict.fromkeys(",;:()[]\"'!?", " "),
+    }
+)
 NGRAM = 6
 _WORD = re.compile(r"\w+", re.UNICODE)
 
 
-def clean(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", text).split())
+def clean(text: str, lang: str = "en") -> str:
+    text = unicodedata.normalize("NFC", text).translate(_PLAIN)
+    if lang == "hi":
+        text = text.translate(_HI)
+    return " ".join(text.split())
+
+
+def segments(text: str, charset: set[str]) -> list[str]:
+    """Split at characters outside the charset, so one stray symbol costs a phrase, not a line."""
+    out, cur = [], []
+    for c in text:
+        if c in charset:
+            cur.append(c)
+        elif cur:
+            out.append("".join(cur).strip())
+            cur = []
+    if cur:
+        out.append("".join(cur).strip())
+    return [o for o in out if o]
 
 
 def ngrams(text: str, n: int = NGRAM) -> set[tuple[str, ...]]:
@@ -66,27 +110,29 @@ def select(
     protect: set[tuple[str, ...]],
     n_lines: int,
     rng: random.Random,
-) -> list[str]:
-    out, seen = [], set()
+    lang: str = "en",
+) -> Iterator[str]:
+    """Yield up to n_lines clean, unique, leak-free lines."""
+    seen: set[str] = set()
     for para in paragraphs:
-        for line in chunk(clean(para), rng):
-            if line in seen or not set(line) <= charset:
-                continue
-            if protect and ngrams(line) & protect:
-                continue
-            seen.add(line)
-            out.append(line)
-            if len(out) >= n_lines:
-                return out
-    return out
+        for seg in segments(clean(para, lang), charset):
+            for line in chunk(seg, rng):
+                if line in seen or (protect and ngrams(line) & protect):
+                    continue
+                seen.add(line)
+                yield line
+                if len(seen) >= n_lines:
+                    return
 
 
-def wikipedia_paragraphs(lang: str, seed: int = 0) -> Iterator[str]:
+def wikipedia_paragraphs(lang: str, seed: int = 0, max_articles: int = 200_000) -> Iterator[str]:
     """Streamed Wikipedia paragraphs (needs the `data` extra: datasets)."""
     from datasets import load_dataset
 
     ds = load_dataset("wikimedia/wikipedia", WIKI[lang], split="train", streaming=True)
-    for article in ds.shuffle(seed=seed, buffer_size=10_000):
+    for k, article in enumerate(ds.shuffle(seed=seed, buffer_size=1_000)):
+        if k >= max_articles:
+            return
         for para in article["text"].split("\n"):
             if len(para) > 80:  # skip headings, list items, captions
                 yield para
@@ -99,27 +145,33 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out", required=True)
     p.add_argument("--charset-from", required=True, help="train manifest of the target model")
     p.add_argument("--protect", nargs="*", default=[], help="JSONL files whose text must not leak")
+    p.add_argument("--max-articles", type=int, default=200_000)
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args(argv)
     rng = random.Random(args.seed)
-    lines = select(
-        wikipedia_paragraphs(args.lang, args.seed),
-        charset_from(args.charset_from),
-        protected_ngrams(args.protect),
-        args.lines,
-        rng,
-    )
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    charset = charset_from(args.charset_from)
+    protect = protected_ngrams(args.protect)
+    print(f"{len(protect)} protected 6-grams; streaming Wikipedia ({args.lang})...", flush=True)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    n = 0
+    with out.open("w", encoding="utf-8") as f:  # written as it goes: Ctrl+C keeps what's done
+        paras = wikipedia_paragraphs(args.lang, args.seed, args.max_articles)
+        for line in select(paras, charset, protect, args.lines, rng, args.lang):
+            f.write(line + "\n")
+            n += 1
+            if n % 20_000 == 0:
+                print(f"  {n:,} lines", flush=True)
     meta = {
         "lang": args.lang,
         "source": f"wikimedia/wikipedia {WIKI[args.lang]} (CC BY-SA 4.0)",
-        "lines": len(lines),
+        "lines": n,
         "seed": args.seed,
+        "max_articles": args.max_articles,
         "protected": args.protect,
     }
-    Path(args.out).with_suffix(".json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    print(f"{len(lines)} lines -> {args.out}")
+    out.with_suffix(".json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    print(f"{n:,} lines -> {out}")
 
 
 if __name__ == "__main__":

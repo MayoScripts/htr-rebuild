@@ -1,1 +1,60 @@
-# Fonts nobody writes like (decorative, novelty, illegible). One google/fonts dir name per line.
+# Fonts nobody writes like: reviewed by eye from the contact sheets (2026-12-09).
+# One google/fonts dir name per line; applied when fetching and when rendering.
+
+# typeface-like, not handwriting
+berkshireswash
+bpmfiansui
+cause
+comicneue
+delius
+deliusswashcaps
+fondamento
+handlee
+iansui
+kavivanar
+kleeone
+lxgwwenkaitc
+mali
+merienda
+nanumgothiccoding
+neucha
+pangolin
+patrickhand
+petitformalscript
+playpensans
+playpensansarabic
+playpensanshebrew
+playpensansthai
+redressed
+shortstack
+sriracha
+tapestry
+yomogi
+
+# outline / dotted / guide lines
+betaniapatmosgdl
+betaniapatmosingdl
+eduauvicwantarrows
+eduauvicwantdots
+eduauvicwantguides
+neonderthaw
+
+# novelty letterforms or mixed-case gimmick
+areyouserious
+bonbon
+deliusunicase
+hachimarupop
+patrickhandsc
+sedgwickavedisplay
+sofia
+yujihentaiganaakari
+yujihentaiganaakebono
+
+# heavy copperplate swash
+ballet
+eaglelake
+lugrasimo
+missfajardose
+monsieurladoulaise
+mrssaintdelafield
+quintessential
