@@ -112,7 +112,7 @@ class FontStats:
     joined: bool  # cursive: letters connect, so draw words whole and never in capitals
 
 
-_STATS: dict[str, FontStats] = {}
+_STATS: dict[tuple[str, bool], FontStats] = {}
 
 
 def _glyph_vec(f: ImageFont.FreeTypeFont, ch: str):
@@ -156,11 +156,12 @@ def _is_joined(f: ImageFont.FreeTypeFont) -> bool:
     return 0 < _pieces(mask) <= 5
 
 
-def font_stats(font: Font) -> FontStats:
-    """Measured once per font: lets a palette pair only fonts of similar size, weight and case."""
-    if font.name not in _STATS:
+def font_stats(font: Font, deva: bool = False) -> FontStats:
+    """Measured once per font and script: lets a palette pair only fonts of similar size, weight
+    and case. Dual-script fonts (Kalam, Amita...) are measured on the script being drawn."""
+    key = (font.name, deva)
+    if key not in _STATS:
         f = ImageFont.truetype(str(font.path), 100, layout_engine=ImageFont.Layout.RAQM)
-        deva = "क" in font.chars
         x0, t, x1, b = f.getbbox("क" if deva else "x", anchor="ls")
         im = Image.new("L", (900, 220), 0)
         ImageDraw.Draw(im).text(
@@ -180,19 +181,20 @@ def font_stats(font: Font) -> FontStats:
         joined = font.name in SCRIPT_FONTS or (
             not deva and not caps and _is_joined(ImageFont.truetype(str(font.path), 60))
         )
-        _STATS[font.name] = FontStats(max(20.0, float(b - t)), weight, caps, joined)
-    return _STATS[font.name]
+        _STATS[key] = FontStats(max(20.0, float(b - t)), weight, caps, joined)
+    return _STATS[key]
 
 
 def _palette(fonts: list[Font], main: Font, text: str, rng: random.Random, size: int):
     """1-3 fonts for one 'writer': the main font most of the time, now and then a font of the
     same kind (joined or not, caps-only or not) and similar stroke weight, scaled so the
     x-heights match."""
-    ms = font_stats(main)
+    deva = is_devanagari(text)
+    ms = font_stats(main, deva)
     joined = ms.joined
 
     def similar(f: Font) -> bool:
-        fs = font_stats(f)
+        fs = font_stats(f, deva)
         return (
             fs.joined == joined
             and fs.caps_only == ms.caps_only
@@ -204,7 +206,7 @@ def _palette(fonts: list[Font], main: Font, text: str, rng: random.Random, size:
     target = ms.x_height * size / 100
     out = []
     for k, f in enumerate([main, *extra]):
-        scale = min(1.25, max(0.8, target / (font_stats(f).x_height * size / 100)))
+        scale = min(1.25, max(0.8, target / (font_stats(f, deva).x_height * size / 100)))
         fsize = max(12, round(size * scale))
         pil = ImageFont.truetype(str(f.path), fsize, layout_engine=ImageFont.Layout.RAQM)
         out.append((pil, fsize, 0.75 if k == 0 else 0.25 / max(1, len(extra))))
@@ -301,7 +303,7 @@ def render_line(
         require_raqm()
     size = rng.randint(56, 84)
     palette = _palette(fonts or [font], font, text, rng, size)
-    by_letter = not deva and not font_stats(font).joined and rng.random() < 0.7
+    by_letter = not deva and not font_stats(font, deva).joined and rng.random() < 0.7
     words = [w for w in text.split(" ") if w]
     pieces = []
     for w in words:
@@ -333,7 +335,7 @@ def render_line(
     canvas = _shear(canvas, slant)
     cell = max(8, size // 3)
     canvas = _mesh_warp(canvas, cell=cell, amount=cell * rng.uniform(0.05, 0.14), rng=rng)
-    weight = font_stats(font).weight
+    weight = font_stats(font, deva).weight
     stroke = rng.random()
     if weight < 0.15 or stroke < 0.3:  # hairline fonts always get a real pen
         canvas = canvas.filter(ImageFilter.MaxFilter(3 if size < 70 else 5))
@@ -376,12 +378,10 @@ def synth_line(text: str, fonts: list[Font], rng: random.Random, out_height: int
     font = pick_font(fonts, text, rng)
     if font is None:
         return None
-    if font_stats(font).caps_only:
-        label = text.upper()
-    else:
-        label = vary_case(text, rng, caps=not font_stats(font).joined)
+    st = font_stats(font, is_devanagari(text))
+    label = text.upper() if st.caps_only else vary_case(text, rng, caps=not st.joined)
     if not covers(font, label):  # the capitals may be missing from the font
-        if font_stats(font).caps_only:
+        if st.caps_only:
             return None
         label = text
     return render_line(label, font, rng, out_height, fonts=fonts), label

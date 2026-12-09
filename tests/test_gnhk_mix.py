@@ -46,4 +46,6 @@ def test_mix_points_into_sources_without_copying(tmp_path):
     meta = mix(out, [tmp_path / "a", tmp_path / "b"], [tmp_path / "a"])
     assert meta["train"] == 2 and meta["val"] == 1
     assert all((out / s.image).exists() for s in read_manifest(out / "train.jsonl"))
-    assert json.loads((out / "DATASET.json").read_text(encoding="utf-8"))["val_from"][0].endswith("a")
+    assert json.loads((out / "DATASET.json").read_text(encoding="utf-8"))["val_from"][0].endswith(
+        "a"
+    )

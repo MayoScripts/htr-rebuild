@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import json
 import random
-import re
 import unicodedata
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -49,7 +48,7 @@ _HI = str.maketrans(
     }
 )
 NGRAM = 6
-_WORD = re.compile(r"\w+", re.UNICODE)
+_PUNCT = "\"'.,;:!?()[]{}-\u0964\u0965"
 
 
 def clean(text: str, lang: str = "en") -> str:
@@ -73,9 +72,15 @@ def segments(text: str, charset: set[str]) -> list[str]:
     return [o for o in out if o]
 
 
+def words(text: str) -> list[str]:
+    """Lower-cased whitespace words without edge punctuation. Splitting on whitespace (not \\w)
+    keeps Devanagari words whole: their vowel signs are not alphanumeric."""
+    return [w for w in (t.strip(_PUNCT) for t in text.lower().split()) if w]
+
+
 def ngrams(text: str, n: int = NGRAM) -> set[tuple[str, ...]]:
-    words = _WORD.findall(text.lower())
-    return {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
+    ws = words(text)
+    return {tuple(ws[i : i + n]) for i in range(len(ws) - n + 1)}
 
 
 def protected_ngrams(paths: Iterable[Path | str]) -> set[tuple[str, ...]]:
@@ -85,7 +90,12 @@ def protected_ngrams(paths: Iterable[Path | str]) -> set[tuple[str, ...]]:
         with open(p, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
-                    grams |= ngrams(clean(json.loads(line)["text"]))
+                    text = clean(json.loads(line)["text"])
+                    ws = words(text)
+                    if len(ws) >= NGRAM:
+                        grams |= ngrams(text)
+                    elif len(ws) >= 4:  # short line: protected whole (shorter ones are too generic)
+                        grams.add(tuple(ws))
     return grams
 
 
@@ -117,7 +127,9 @@ def select(
     for para in paragraphs:
         for seg in segments(clean(para, lang), charset):
             for line in chunk(seg, rng):
-                if line in seen or (protect and ngrams(line) & protect):
+                if line in seen or (
+                    protect and (ngrams(line) | ngrams(line, 5) | ngrams(line, 4)) & protect
+                ):
                     continue
                 seen.add(line)
                 yield line

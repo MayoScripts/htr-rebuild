@@ -124,3 +124,30 @@ def test_corpus_maps_typography_instead_of_rejecting():
         hi
         == "\u091c\u0928\u0917\u0923\u0928\u093e \u0968\u0966\u0967\u0967 \u0917\u093e\u0901\u0935"
     )
+
+
+def test_leak_filter_keeps_hindi_words_whole_and_guards_short_lines(tmp_path):
+    from htr.synth.corpus import words
+
+    assert words("\u0915\u093f\u0924\u093e\u092c \u0918\u0930\u0964") == [
+        "\u0915\u093f\u0924\u093e\u092c",
+        "\u0918\u0930",
+    ]
+    short = tmp_path / "short.jsonl"
+    short.write_text('{"text": "the old red mat"}\n', encoding="utf-8")
+    protect = protected_ngrams([short])
+    para = "in the hall stood the old red mat that nobody ever cleaned at all"
+    charset = set("abcdefghijklmnopqrstuvwxyz ")
+    assert list(select([para], charset, protect, 10, random.Random(0))) == [] or all(
+        "the old red mat" not in k for k in select([para], charset, protect, 10, random.Random(0))
+    )
+
+
+def test_generate_keeps_val_texts_out_of_train(font_dir, tmp_path):
+    from htr.synth.generate import generate
+
+    lines = [f"line number {w} of the test corpus" for w in "abcdefghijklmnopqrst"]
+    generate(lines, str(font_dir), tmp_path / "g", "t", n=40, val=10, workers=1, height=48)
+    val = {s.text.lower() for s in read_manifest(tmp_path / "g" / "val.jsonl")}
+    train = {s.text.lower() for s in read_manifest(tmp_path / "g" / "train.jsonl")}
+    assert val and train and not (val & train)

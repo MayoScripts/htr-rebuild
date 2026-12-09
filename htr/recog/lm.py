@@ -143,23 +143,6 @@ class CharNGramLM:
         vec = np.log(self._pvec(ctx))
         self._cache[ctx] = vec
         return vec
-        p = np.full(len(self._tokens) + 1, 1.0 / len(self._tokens))
-        for k in range(self.order):
-            h = ctx[len(ctx) - k :] if k else ""
-            entry = self.tables[k].get(h)
-            if entry is None:
-                break  # longer contexts are unseen too: P(w|h) = P(w|h[1:])
-            total, n_types, counts = entry
-            d = self.discounts[k]
-            num = d * n_types * p
-            for tok, c in counts.items():
-                num[self._index[tok]] += c - d
-            p = num / total
-        vec = np.log(p)
-        if len(self._cache) > 200_000:
-            self._cache.clear()
-        self._cache[ctx] = vec
-        return vec
 
     def token_index(self, char: str) -> int:
         """Position of ``char`` in the vectors from ``_logvec`` (OOV slot if unseen)."""
@@ -314,8 +297,8 @@ def tune(
     refs: list[str],
     chars: list[str],
     lm: CharNGramLM,
-    alphas=(0.3, 0.5, 0.8, 1.0),
-    betas=(0.0, 0.5, 1.0, 2.0),
+    alphas=(0.3, 0.5, 0.8, 1.0, 1.3, 1.6),
+    betas=(0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0),
     beam_width: int = 16,
 ) -> dict:
     """Grid-search (alpha, beta) by corpus CER; returns {"alpha", "beta", "cer", "grid"}."""

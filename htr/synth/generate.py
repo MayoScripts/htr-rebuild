@@ -52,7 +52,13 @@ def generate(
     workers: int = 4,
 ) -> dict:
     rng = random.Random(seed)
-    picks = [rng.choice(lines) for _ in range(n)]
+    pool = list(dict.fromkeys(lines))  # unique texts, order kept
+    rng.shuffle(pool)
+    k = max(1, min(len(pool) // 10, val)) if val else 0
+    val_pool, train_pool = pool[:k], pool[k:] or pool  # val texts never appear in train
+    picks = [rng.choice(val_pool) for _ in range(val)] + [
+        rng.choice(train_pool) for _ in range(n - val)
+    ]
     jobs = []
     for i, text in enumerate(picks):
         split = "val" if i < val else "train"

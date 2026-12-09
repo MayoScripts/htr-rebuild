@@ -13,12 +13,13 @@
 
 **Caveats:**
 - **Single seed.** Headline numbers need 3 seeds (seeds 1–2 pending).
+- **Trained on an earlier pipeline.** B0 was trained on 14 Nov 2026 at commit `c70b94d` (augmentation at full resolution, no min-delta early stopping). From `f789274`/`21a35d0` on, training augments at 2x target height and stops with a 0.5% relative min-delta, so retraining from today's code is a different run (`b0r-iam`), not a reproduction. Comparisons with later models wait for that run.
 - **Not an identical setup to PyLaia:** we use 64 px input height, they use 128, and the augmentation differs. "Beats a comparable published baseline", not "beats PyLaia".
 - **The legacy 8.65% isn't comparable** (non-standard CER, random split). A `--no-augment` run will show what augmentation is worth.
 
 **Training:** `uv run python -m htr.recog.train --data data/iam --name b0-iam` on the Zephyrus (RTX 3060 laptop, CUDA, fp16). 10.06M params, batch 16, AdamW 3e-4, LR halved on 5-epoch plateaus, early stop after 15 epochs without improvement. Best val at epoch 64, stopped at 79, ~2.1 h total (~85 s/epoch). Training augmentation on (slant, rotation, stroke width, blur, contrast, noise, stretch).
 
-**Reproduce:**
+**Reproduce** (scoring this checkpoint; retraining needs commit `c70b94d`, see caveats):
 ```bash
 uv run python -m htr.recog.predict --ckpt runs/b0-iam/best.pt --manifest data/iam/test.jsonl --out runs/b0-iam/iam-test.jsonl
 uv run python -m htr.eval.run --manifest data/iam/test.jsonl --predictions runs/b0-iam/iam-test.jsonl --label "B0 CRNN-CTC" --out results/b0-iam-test.json

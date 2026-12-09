@@ -80,7 +80,9 @@ def verify(root: Path, workers: int = 8) -> dict:
         for h in hashes:
             hash_splits[h].add(split)
 
-        on_disk = {p.name for p in (root / "images" / split).glob("*.png")}
+        on_disk = {
+            p.name for ext in ("*.png", "*.jpg") for p in (root / "images" / split).glob(ext)
+        }
         listed = {Path(s.image).name for s in samples}
         orphans = sorted(on_disk - listed)
 

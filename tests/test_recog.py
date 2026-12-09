@@ -436,3 +436,19 @@ def test_b1_options_train_load_and_dump_logprobs(tiny_dataset, tmp_path):
         for p in preds:
             assert z[p["id"]].shape == (width[p["id"]] // 2, len(cs))
             assert z[p["id"]].dtype == np.float16
+
+
+def test_virtual_epochs_repeat_a_subset_to_the_full_schedule():
+    s = WidthBucketSampler([5, 1, 9, 3], batch_size=2, shuffle=True, seed=0, epoch_size=10)
+    batches = list(s)
+    assert len(s) == len(batches) == 5
+    seen = [i for b in batches for i in b]
+    assert len(seen) == 10 and set(seen) == {0, 1, 2, 3}
+    assert len(list(WidthBucketSampler([5, 1, 9], batch_size=2))) == 2  # default: one pass
+
+
+def test_ctc_min_frames_counts_blank_between_repeats():
+    from htr.recog.train import ctc_min_frames
+
+    targets = torch.tensor([1, 1, 2, 3, 3, 3, 4])  # "aab" + "ccc" ... lengths 3 and 4
+    assert ctc_min_frames(targets, torch.tensor([3, 4])).tolist() == [4, 6]

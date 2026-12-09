@@ -148,12 +148,24 @@ def collate(batch, pad_multiple: int = 1):
 class WidthBucketSampler(Sampler):
     """Batches of similar-width samples (less padding); batch order shuffled per epoch."""
 
-    def __init__(self, widths: list[int], batch_size: int, shuffle: bool = True, seed: int = 0):
+    def __init__(
+        self,
+        widths: list[int],
+        batch_size: int,
+        shuffle: bool = True,
+        seed: int = 0,
+        epoch_size: int | None = None,
+    ):
+        """epoch_size: samples per epoch (default: one pass). Larger than the dataset = the data
+        repeated, so a subset trains on the same schedule (steps per epoch) as the full set."""
         self.widths, self.batch_size, self.shuffle = widths, batch_size, shuffle
+        self.epoch_size = epoch_size
         self.rng = random.Random(seed)
 
     def _batches(self) -> list[list[int]]:
-        order = list(range(len(self.widths)))
+        n = len(self.widths)
+        reps = -(-self.epoch_size // n) if self.epoch_size else 1
+        order = [i for _ in range(reps) for i in range(n)]
         if self.shuffle:  # jitter so buckets differ between epochs
             self.rng.shuffle(order)
             order.sort(key=lambda i: self.widths[i] * self.rng.uniform(0.9, 1.1))
@@ -162,10 +174,10 @@ class WidthBucketSampler(Sampler):
         batches = [order[k : k + self.batch_size] for k in range(0, len(order), self.batch_size)]
         if self.shuffle:
             self.rng.shuffle(batches)
-        return batches
+        return batches[: len(self)]
 
     def __iter__(self):
         return iter(self._batches())
 
     def __len__(self) -> int:
-        return (len(self.widths) + self.batch_size - 1) // self.batch_size
+        return -(-(self.epoch_size or len(self.widths)) // self.batch_size)

@@ -59,6 +59,16 @@ def ctc_loss_fn(device: torch.device):
     return loss
 
 
+def ctc_min_frames(targets: torch.Tensor, tlens: torch.Tensor) -> torch.Tensor:
+    """Fewest frames CTC needs per sample: label length + one blank per repeated neighbour."""
+    out, k = [], 0
+    for n in tlens.tolist():
+        t = targets[k : k + n]
+        out.append(n + int((t[1:] == t[:-1]).sum()))
+        k += n
+    return torch.tensor(out, dtype=torch.long)
+
+
 @torch.no_grad()
 def evaluate(model, loader, charset, device) -> dict:
     model.eval()
@@ -101,6 +111,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--margin", type=int, default=0, help="blank px added at both line ends")
     p.add_argument(
         "--train-fraction", type=float, default=None, help="random train subset; val stays whole"
+    )
+    p.add_argument(
+        "--epoch-samples",
+        type=int,
+        default=None,
+        help="samples per epoch (default: one pass); set it to the full train size when training on a "
+        "--train-fraction subset so every run follows the same schedule",
     )
     p.add_argument("--limit", type=int, default=None, help="cap samples per split (smoke tests)")
     p.add_argument("--seed", type=int, default=0)
@@ -162,7 +179,9 @@ def main(argv: list[str] | None = None) -> None:
     }
     train_dl = DataLoader(
         train_ds,
-        batch_sampler=WidthBucketSampler(train_ds.widths, args.batch_size, True, args.seed),
+        batch_sampler=WidthBucketSampler(
+            train_ds.widths, args.batch_size, True, args.seed, epoch_size=args.epoch_samples
+        ),
         collate_fn=partial(collate, pad_multiple=PAD_MULTIPLE),
         **loader_kw,
     )
@@ -198,6 +217,11 @@ def main(argv: list[str] | None = None) -> None:
         if stale >= args.patience:
             log(f"run already early-stopped (no improvement for {stale} epochs); nothing to do")
             return
+        # fresh randomness for the remaining epochs, instead of replaying epoch 1's order
+        random.seed(args.seed + start)
+        np.random.seed(args.seed + start)
+        torch.manual_seed(args.seed + start)
+        train_dl.batch_sampler.rng.seed(args.seed + start)
 
     n_params = sum(p.numel() for p in model.parameters())
     log(
@@ -209,7 +233,7 @@ def main(argv: list[str] | None = None) -> None:
         model.train()
         t0 = time.time()
         total = torch.zeros((), device=device)  # summed on-device: no CPU-GPU sync per batch
-        n, data_wait = 0, 0.0
+        n, data_wait, infeasible = 0, 0.0, 0
         t_fetch = time.perf_counter()
         for x, widths, targets, tlens, _ in train_dl:
             data_wait += time.perf_counter() - t_fetch  # time the loop sat waiting for a batch
@@ -217,6 +241,7 @@ def main(argv: list[str] | None = None) -> None:
             with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
                 logits, aux = model(x, return_shortcut=True)
             out_lens = CRNN.output_lengths(widths, model.width_stride)
+            infeasible += int((out_lens < ctc_min_frames(targets, tlens)).sum())
             loss = loss_fn(logits, out_lens, targets, tlens)
             if aux is not None:
                 loss = loss + args.shortcut_weight * loss_fn(aux, out_lens, targets, tlens)
@@ -246,6 +271,7 @@ def main(argv: list[str] | None = None) -> None:
             "val_seconds": round(val_seconds, 1),
             "data_wait_pct": round(100 * data_wait / max(train_seconds, 1e-9), 1),
             "samples_per_sec": round(n / max(train_seconds, 1e-9), 1),
+            "ctc_infeasible": infeasible,  # lines too narrow for their label: zero loss, no gradient
         }
         with (run / "metrics.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
