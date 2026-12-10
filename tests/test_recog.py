@@ -452,3 +452,68 @@ def test_ctc_min_frames_counts_blank_between_repeats():
 
     targets = torch.tensor([1, 1, 2, 3, 3, 3, 4])  # "aab" + "ccc" ... lengths 3 and 4
     assert ctc_min_frames(targets, torch.tensor([3, 4])).tolist() == [4, 6]
+
+
+def _tiny_args(data, runs, *extra):
+    return [
+        "--data", str(data), "--name", "t", "--out", str(runs), "--epochs", "1",
+        "--batch-size", "4", "--height", "32", "--hidden", "16", "--workers", "0",
+        "--device", "cpu", *extra,
+    ]  # fmt: skip
+
+
+def test_used_run_folder_needs_resume_or_overwrite(tiny_dataset, tmp_path):
+    from htr.recog import train
+
+    args = _tiny_args(tiny_dataset, tmp_path / "runs")
+    run = tmp_path / "runs" / "t"
+    train.main(args)
+    first = (run / "metrics.jsonl").read_bytes()
+    with pytest.raises(SystemExit, match="--resume or --overwrite"):
+        train.main(args)
+    assert (run / "metrics.jsonl").read_bytes() == first  # untouched
+
+    train.main([*args, "--overwrite"])
+    old = list(run.glob("old-*"))
+    assert len(old) == 1 and (old[0] / "metrics.jsonl").read_bytes() == first
+    assert (old[0] / "best.pt").exists()
+    assert len((run / "metrics.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_resume_without_checkpoint_stops_but_an_empty_folder_starts(tiny_dataset, tmp_path):
+    from htr.recog import train
+
+    args = _tiny_args(tiny_dataset, tmp_path / "runs", "--resume")
+    train.main(args)  # queues always pass --resume: a fresh folder just starts
+    (tmp_path / "runs" / "t" / "last.pt").unlink()
+    with pytest.raises(SystemExit, match="no last.pt"):
+        train.main(args)
+
+
+def test_run_records_how_it_was_started(tiny_dataset, tmp_path):
+    from htr.recog import train
+
+    args = _tiny_args(tiny_dataset, tmp_path / "runs")
+    run = tmp_path / "runs" / "t"
+    train.main(args)
+    cfg = json.loads((run / "config.json").read_text(encoding="utf-8"))
+    info = cfg["provenance"]
+    assert cfg["seed"] == 0 and cfg["train_pad_multiple"] == 32
+    assert "--name t" in info["command"] and info["commit"] and info["device"] == "cpu"
+    assert info["torch"] == torch.__version__
+    first = (run / "train.log").read_text(encoding="utf-8").splitlines()[0]
+    assert info["command"] in first and f"commit {info['commit']}" in first and "seed 0" in first
+    ckpt = torch.load(run / "best.pt", weights_only=False)
+    assert ckpt["provenance"]["commit"] == info["commit"]
+
+    # a resume keeps config.json, logs the launch and says which arguments changed
+    train.main([*args, "--epochs", "2", "--resume"])
+    assert json.loads((run / "config.json").read_text(encoding="utf-8")) == cfg
+    assert len((run / "launches.jsonl").read_text(encoding="utf-8").splitlines()) == 2
+    assert "epochs 1 -> 2" in (run / "train.log").read_text(encoding="utf-8")
+
+
+def test_git_state_without_a_repo(tmp_path):
+    from htr.provenance import git_state
+
+    assert git_state(tmp_path) == {"commit": "unknown", "dirty": None}

@@ -7,7 +7,11 @@
     uv run python -m htr.recog.train --data data/hindi --name b0-hindi --batch-size 64
 
 Writes runs/<name>/: best.pt (lowest val CER), last.pt (for --resume), charset.json,
-config.json, metrics.jsonl (one line per epoch).
+config.json (arguments + commit, command, device, versions), metrics.jsonl (one line per epoch),
+train.log, and launches.jsonl (one line per start or resume).
+
+A folder that already holds a run is never mixed with a new one: pass --resume to continue it
+or --overwrite to move its files to old-<timestamp>/ and start again.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from torch.utils.data import DataLoader
 
 from htr.data.manifest import read_manifest
 from htr.eval.metrics import score
+from htr.provenance import describe, provenance
 from htr.recog.charset import Charset
 from htr.recog.data import PAD_MULTIPLE, LineDataset, WidthBucketSampler, collate
 from htr.recog.infer import decode_batch, pick_device, sync
@@ -45,6 +50,25 @@ def make_logger(path: Path):
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {msg}\n")
 
     return log
+
+
+def prepare_run_dir(run: Path, resume: bool, overwrite: bool) -> bool:
+    """Make the run folder safe to write to. Returns True if there is a run to resume."""
+    run.mkdir(parents=True, exist_ok=True)
+    if not (run / "metrics.jsonl").exists() and not (run / "last.pt").exists():
+        return False  # nothing trained here yet: --resume then simply starts the run
+    if resume:
+        if not (run / "last.pt").exists():
+            raise SystemExit(f"{run} has metrics.jsonl but no last.pt: cannot --resume")
+        return True
+    if not overwrite:
+        raise SystemExit(f"{run} already holds a run: pass --resume or --overwrite")
+    old = run / f"old-{time.strftime('%Y%m%d-%H%M%S')}"
+    files = [f for f in run.iterdir() if not f.name.startswith("old-")]
+    old.mkdir()
+    for f in files:
+        f.rename(old / f.name)
+    return False
 
 
 def ctc_loss_fn(device: torch.device):
@@ -82,7 +106,8 @@ def evaluate(model, loader, charset, device) -> dict:
     return {"cer": s.cer, "wer": s.wer, "exact_match": s.exact_match}
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
+    """hard_exit: end the process right after the last log line (Windows command line only)."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--data", required=True, help="dataset dir with train/val.jsonl")
     p.add_argument("--name", required=True)
@@ -122,7 +147,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--limit", type=int, default=None, help="cap samples per split (smoke tests)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="auto")
-    p.add_argument("--resume", action="store_true", help="continue from runs/<name>/last.pt")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--resume", action="store_true", help="continue from runs/<name>/last.pt")
+    mode.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="start again in a used run folder; its files move to old-<timestamp>/",
+    )
     p.add_argument(
         "--no-augment", action="store_true", help="disable training augmentation (ablation)"
     )
@@ -152,13 +183,31 @@ def main(argv: list[str] | None = None) -> None:
         # (~20 min each; 1.9 h of B0+'s 4.3 h). B0 trained without it in 2.1 h.
         torch.backends.cudnn.benchmark = False
     run = Path(args.out) / args.name
-    run.mkdir(parents=True, exist_ok=True)
+    resuming = prepare_run_dir(run, args.resume, args.overwrite)
     log = make_logger(run / "train.log")
+    info = provenance("htr.recog.train", sys.argv[1:] if argv is None else argv, device)
+    log(f"{describe(info)} | seed {args.seed}")
+    with (run / "launches.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(info) + "\n")
+    config = {**vars(args), "train_pad_multiple": PAD_MULTIPLE}
     data = Path(args.data)
 
     charset = Charset.from_texts(s.text for s in read_manifest(data / "train.jsonl"))
-    charset.save(run / "charset.json")
-    (run / "config.json").write_text(json.dumps(vars(args), indent=2), encoding="utf-8")
+    if resuming and (run / "config.json").exists():
+        # config.json keeps describing the original start; say what this launch does differently
+        old = json.loads((run / "config.json").read_text(encoding="utf-8"))
+        changed = [
+            f"{k} {old[k]!r} -> {v!r}"
+            for k, v in config.items()
+            if k in old and old[k] != v and k not in ("resume", "overwrite")
+        ]
+        if changed:
+            log(f"WARNING: resuming with changed arguments: {', '.join(changed)}")
+    else:
+        charset.save(run / "charset.json")
+        (run / "config.json").write_text(
+            json.dumps({**config, "provenance": info}, indent=2), encoding="utf-8"
+        )
 
     train_ds = LineDataset(
         data / "train.jsonl",
@@ -209,7 +258,7 @@ def main(argv: list[str] | None = None) -> None:
     loss_fn = ctc_loss_fn(device)
     start, best, stale = 1, math.inf, 0
 
-    if args.resume and (run / "last.pt").exists():
+    if resuming:
         ck = torch.load(run / "last.pt", map_location=device, weights_only=False)
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["opt"])
@@ -287,7 +336,8 @@ def main(argv: list[str] | None = None) -> None:
                 {
                     "model": model.state_dict(),
                     "charset": charset.chars,
-                    "config": vars(args),
+                    "config": config,
+                    "provenance": info,
                     "epoch": epoch,
                     "val_cer": best,
                 },
@@ -319,9 +369,13 @@ def main(argv: list[str] | None = None) -> None:
 
     log(f"best val CER {best * 100:.2f}% -> {run / 'best.pt'}")
 
-    # Shut persistent loader workers down while the interpreter is still healthy: on Windows,
-    # leaving them to interpreter teardown alongside CUDA crashed the process (0xC0000409)
-    # after training had already finished and saved everything.
+    if hard_exit and sys.platform == "win32":
+        # Everything is saved and closed. Tearing down loader workers alongside CUDA crashes here
+        # now and then (0xC0000409), which made finished runs look failed. Skip the teardown:
+        # the workers notice that their parent is gone and exit on their own.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     del train_dl, val_dl
     gc.collect()
     if device.type == "cuda":
@@ -330,9 +384,4 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
-    if sys.platform == "win32":
-        # Belt and braces: all files are closed by now, so skip the flaky teardown entirely.
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(0)
+    main(hard_exit=True)
