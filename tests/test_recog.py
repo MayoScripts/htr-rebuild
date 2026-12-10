@@ -517,3 +517,33 @@ def test_git_state_without_a_repo(tmp_path):
     from htr.provenance import git_state
 
     assert git_state(tmp_path) == {"commit": "unknown", "dirty": None}
+
+
+def test_inference_pads_like_training_with_true_output_lengths(tiny_dataset, tmp_path):
+    """Padding changes what the model sees, never how many frames are decoded."""
+    import numpy as np
+
+    from htr.recog import predict, train
+
+    train.main(_tiny_args(tiny_dataset, tmp_path / "runs"))
+    ckpt = str(tmp_path / "runs" / "t" / "best.pt")
+    manifest = str(tiny_dataset / "test.jsonl")
+    seen: dict[int, list[int]] = {}
+    forward = CRNN.forward
+
+    for multiple in (1, 32):
+        widths = seen.setdefault(multiple, [])
+
+        def spy(self, x, *a, _widths=widths, **k):
+            _widths.append(x.shape[-1])
+            return forward(self, x, *a, **k)
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(CRNN, "forward", spy)
+            predict.predict(
+                ckpt, manifest, batch_size=1, device_name="cpu", workers=0,
+                save_logprobs=str(tmp_path / f"{multiple}.npz"), pad_multiple=multiple,
+            )  # fmt: skip
+    assert seen[32] == [-(-w // 32) * 32 for w in seen[1]] and seen[32] != seen[1]
+    with np.load(tmp_path / "1.npz") as a, np.load(tmp_path / "32.npz") as b:
+        assert all(a[k].shape == b[k].shape for k in a.files)

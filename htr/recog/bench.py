@@ -31,7 +31,7 @@ import torch
 
 from htr.data.manifest import read_manifest
 from htr.recog.charset import Charset
-from htr.recog.data import load_image
+from htr.recog.data import PAD_MULTIPLE, collate, load_image
 from htr.recog.infer import decode_batch, load_checkpoint, pick_device, sync
 from htr.recog.model import CRNN
 
@@ -101,6 +101,7 @@ def bench(
     threads: int | None = None,
     warmup: int = 10,
     limit: int | None = None,
+    pad_multiple: int = PAD_MULTIPLE,
 ) -> dict:
     if threads:
         torch.set_num_threads(threads)
@@ -114,20 +115,22 @@ def bench(
     def run(blob: bytes) -> tuple[float, float, float, int]:
         t0 = time.perf_counter()
         arr = load_image(io.BytesIO(blob), height, margin=margin)
-        x = torch.from_numpy(arr)[None, None].to(device)
+        item = (torch.from_numpy(arr), torch.empty(0, dtype=torch.long), "")
+        x, widths, *_ = collate([item], pad_multiple)  # same padding as htr.recog.predict
+        x = x.to(device)
         sync(device)
         t1 = time.perf_counter()
         logits = model(x)
         sync(device)
         t2 = time.perf_counter()
-        lengths = CRNN.output_lengths(torch.tensor([arr.shape[1]]), model.width_stride)
+        lengths = CRNN.output_lengths(widths, model.width_stride)
         decode_batch(logits.cpu(), lengths, charset)
         t3 = time.perf_counter()
         return (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3, arr.shape[1]
 
     for k in range(min(warmup, len(blobs))):  # warm allocator and kernels on real widths
         run(blobs[k])
-    pre, fwd, dec, tot, widths = [], [], [], [], []
+    pre, fwd, dec, tot, line_widths = [], [], [], [], []
     t_all = time.perf_counter()
     for blob in blobs:
         a, b, c, w = run(blob)
@@ -135,7 +138,7 @@ def bench(
         fwd.append(b)
         dec.append(c)
         tot.append(a + b + c)
-        widths.append(w)
+        line_widths.append(w)
     wall = time.perf_counter() - t_all
     total = _stats(tot)
     return {
@@ -149,7 +152,8 @@ def bench(
         "sample": str(sample),
         "lines": len(blobs),
         "warmup": min(warmup, len(blobs)),
-        "width_px": _stats(widths),
+        "pad_multiple": pad_multiple,
+        "width_px": _stats(line_widths),
         "ms": {"pre": _stats(pre), "forward": _stats(fwd), "decode": _stats(dec), "total": total},
         "lines_per_s": len(blobs) / wall,
         "gate_ms": GATE_MS,
@@ -161,7 +165,7 @@ def format_report(r: dict) -> str:
     lines = [
         f"{r['model']}: {r['params_m']}M params, stride {r['width_stride']}, "
         f"{r['device']} x{r['threads']} threads, torch {r['torch']}, {r['machine']}",
-        f"{r['lines']} lines from {r['sample']} (warmup {r['warmup']}), "
+        f"{r['lines']} lines from {r['sample']} (warmup {r['warmup']}, padded to x{r['pad_multiple']}), "
         f"width px mean {r['width_px']['mean']:.0f} / p90 {r['width_px']['p90']:.0f}",
         "| stage | mean | p50 | p90 | p99 | max |",
         "|---|---|---|---|---|---|",
@@ -197,6 +201,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--threads", type=int, default=None, help="torch intra-op threads")
     p.add_argument("--warmup", type=int, default=10)
     p.add_argument("--limit", type=int, default=None, help="first N lines of the sample only")
+    p.add_argument(
+        "--pad-multiple",
+        type=int,
+        default=PAD_MULTIPLE,
+        help="pad each line on the right to a multiple of N px, as training does (1 = off)",
+    )
     p.add_argument("--json", default=None, help="also write the full result as JSON")
     args = p.parse_args(argv)
 
@@ -218,6 +228,7 @@ def main(argv: list[str] | None = None) -> None:
         args.threads,
         args.warmup,
         args.limit,
+        args.pad_multiple,
     )
     print(format_report(r))
     if args.json:

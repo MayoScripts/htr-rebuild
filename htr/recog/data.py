@@ -129,8 +129,10 @@ class LineDataset(Dataset):
 def collate(batch, pad_multiple: int = 1):
     """Pad images to the widest in the batch (paper = 0 after inversion).
 
-    Training rounds the width up to a multiple of PAD_MULTIPLE so cuDNN sees fewer
-    distinct shapes; eval/predict keep exact widths so scores stay comparable.
+    Training rounds the width up to a multiple of PAD_MULTIPLE so cuDNN sees fewer distinct
+    shapes. The BiLSTM reads that blank tail, so a model trained this way expects one: predict,
+    lm_tune and bench pad the same way. This is a stopgap; the fix is packing sequences with
+    their true lengths in training. The returned widths are always the true ones.
     """
     imgs, labels, ids = zip(*batch, strict=True)
     h = imgs[0].shape[0]

@@ -18,13 +18,14 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from htr.recog.data import LineDataset, WidthBucketSampler, collate
+from htr.recog.data import PAD_MULTIPLE, LineDataset, WidthBucketSampler, collate
 from htr.recog.infer import decode_batch, load_checkpoint, log_probs_batch, pick_device, sync
 from htr.recog.model import CRNN
 
@@ -42,6 +43,7 @@ def predict(
     beta: float = 1.0,
     beam: int = 16,
     save_logprobs: str | None = None,
+    pad_multiple: int = PAD_MULTIPLE,
 ):
     """save_logprobs: also write each sample's (T, C) CTC log-probs as float16 to an .npz
     (keys = sample ids, plus "_charset"), for ensembling and offline decoding."""
@@ -56,7 +58,7 @@ def predict(
     dl = DataLoader(
         ds,
         batch_sampler=WidthBucketSampler(ds.widths, batch_size, shuffle=False),
-        collate_fn=collate,
+        collate_fn=partial(collate, pad_multiple=pad_multiple),
         num_workers=workers,
     )
     out, saved = [], {}
@@ -92,6 +94,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--manifest", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument(
+        "--pad-multiple",
+        type=int,
+        default=PAD_MULTIPLE,
+        help="pad each line on the right to a multiple of N px, as training does (1 = off)",
+    )
     p.add_argument("--device", default="auto")
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--limit", type=int, default=None, help="first N samples only (smoke tests)")
@@ -119,6 +127,7 @@ def main(argv: list[str] | None = None) -> None:
         beta=args.beta,
         beam=args.beam,
         save_logprobs=args.save_logprobs,
+        pad_multiple=args.pad_multiple,
     )
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:

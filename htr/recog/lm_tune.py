@@ -12,27 +12,34 @@ from __future__ import annotations
 
 import argparse
 import json
+from functools import partial
 from pathlib import Path
 
 import torch
 from torch.utils.data import DataLoader
 
 from htr.eval.metrics import score
-from htr.recog.data import LineDataset, WidthBucketSampler, collate
+from htr.recog.data import PAD_MULTIPLE, LineDataset, WidthBucketSampler, collate
 from htr.recog.infer import decode_batch, load_checkpoint, log_probs_batch, pick_device
 from htr.recog.lm import CharNGramLM, tune
 from htr.recog.model import CRNN
 
 
 @torch.no_grad()
-def collect(ckpt: str, manifest: str, device_name: str = "auto", limit: int | None = None):
+def collect(
+    ckpt: str,
+    manifest: str,
+    device_name: str = "auto",
+    limit: int | None = None,
+    pad_multiple: int = PAD_MULTIPLE,
+):
     device = pick_device(device_name)
     model, charset, cfg = load_checkpoint(ckpt, device)
     ds = LineDataset(manifest, charset, cfg["height"], limit=limit, margin=cfg.get("margin", 0))
     dl = DataLoader(
         ds,
         batch_sampler=WidthBucketSampler(ds.widths, 32, shuffle=False),
-        collate_fn=collate,
+        collate_fn=partial(collate, pad_multiple=pad_multiple),
         num_workers=0,
     )
     lps, refs, greedy = [], [], []
@@ -52,11 +59,19 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--lm", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--beam", type=int, default=16)
+    p.add_argument(
+        "--pad-multiple",
+        type=int,
+        default=PAD_MULTIPLE,
+        help="pad each line on the right to a multiple of N px, as training does (1 = off)",
+    )
     p.add_argument("--device", default="auto")
     p.add_argument("--limit", type=int, default=None)
     args = p.parse_args(argv)
 
-    lps, refs, greedy, charset = collect(args.ckpt, args.manifest, args.device, args.limit)
+    lps, refs, greedy, charset = collect(
+        args.ckpt, args.manifest, args.device, args.limit, args.pad_multiple
+    )
     best = tune(lps, refs, charset.chars, CharNGramLM.load(args.lm), beam_width=args.beam)
     best["greedy_cer"] = score(refs, greedy).cer
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
