@@ -4,6 +4,9 @@
         --predictions runs/b0/test.jsonl --label "B0 CTC" --out results/b0-iam-test.json
 
 Predictions: JSONL, one object per line: {"id": ..., "text": ..., "seconds": optional}.
+Scores come twice: strict (cer, wer, exact_match) and punctuation-spacing-insensitive
+(cer_ps, wer_ps, exact_match_ps), which compares IAM's tokenized style fairly with natural text.
+
 A sample with no prediction counts as an empty prediction (a full miss) and is reported,
 so a crashed or partial run can never look better than it is.
 """
@@ -49,6 +52,7 @@ def evaluate(manifest: Path | str, predictions: Path | str, label: str = "") -> 
     refs = [s.text for s in samples]
     hyps = [preds[s.id]["text"] if s.id in preds else "" for s in samples]
     scores = score(refs, hyps)
+    ps = score(refs, hyps, canonical=True)
 
     seconds = [preds[s.id]["seconds"] for s in samples if "seconds" in preds.get(s.id, {})]
     return {
@@ -56,6 +60,9 @@ def evaluate(manifest: Path | str, predictions: Path | str, label: str = "") -> 
         "manifest": str(manifest),
         "predictions": str(predictions),
         **asdict(scores),
+        "cer_ps": ps.cer,
+        "wer_ps": ps.wer,
+        "exact_match_ps": ps.exact_match,
         "missing_predictions": len(missing),
         "seconds_per_sample": (sum(seconds) / len(seconds)) if seconds else None,
     }
@@ -66,13 +73,14 @@ def markdown_row(r: dict) -> str:
     return (
         f"| {r['label'] or '-'} | {Path(r['manifest']).parent.name}/{Path(r['manifest']).stem} "
         f"| {r['n_samples']} | {r['cer'] * 100:.2f}% | {r['wer'] * 100:.2f}% "
+        f"| {r['cer_ps'] * 100:.2f}% | {r['wer_ps'] * 100:.2f}% "
         f"| {r['exact_match'] * 100:.2f}% | {sps} | {r['missing_predictions']} |"
     )
 
 
 MD_HEADER = (
-    "| Model | Data | N | CER | WER | Exact | Time/sample | Missing |\n"
-    "|---|---|---|---|---|---|---|---|"
+    "| Model | Data | N | CER | WER | CER (ps) | WER (ps) | Exact | Time/sample | Missing |\n"
+    "|---|---|---|---|---|---|---|---|---|---|"
 )
 
 

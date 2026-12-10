@@ -148,7 +148,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.workers is None:
         args.workers = min(8, max(1, (os.cpu_count() or 4) // 2))
     if device.type == "cuda":
-        torch.backends.cudnn.benchmark = True  # widths are padded to multiples of 32
+        # Off: autotuning re-ran for every new batch width and after every start or resume
+        # (~20 min each; 1.9 h of B0+'s 4.3 h). B0 trained without it in 2.1 h.
+        torch.backends.cudnn.benchmark = False
     run = Path(args.out) / args.name
     run.mkdir(parents=True, exist_ok=True)
     log = make_logger(run / "train.log")

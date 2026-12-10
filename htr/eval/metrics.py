@@ -10,6 +10,10 @@ encoded as different code-point sequences (e.g. a precomposed nukta vs.
 base + nukta). Characters are counted as code points after normalization,
 the usual convention in IAM / IIIT-INDIC-HW benchmarks.
 
+With ``canonical=True`` both sides also get one punctuation spacing
+(``htr.data.textstyle.canonical_spacing``), so IAM's tokenized style ("Exchange .") and natural
+style ("Exchange.") score the same. Reported as ``cer_ps`` / ``wer_ps`` next to the strict scores.
+
 Note: the legacy 2023 code averaged per-line edits / max(len(pred), len(ref)),
 which understates CER. Don't compare legacy numbers to these directly.
 """
@@ -19,6 +23,8 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import dataclass
+
+from htr.data.textstyle import canonical_spacing
 
 
 def normalize(text: str, form: str = "NFC", collapse_whitespace: bool = True) -> str:
@@ -66,8 +72,12 @@ def score(
     refs: Iterable[str],
     hyps: Iterable[str],
     form: str = "NFC",
+    canonical: bool = False,
 ) -> Scores:
-    """Corpus-level CER / WER / exact-match over aligned reference/hypothesis pairs."""
+    """Corpus-level CER / WER / exact-match over aligned reference/hypothesis pairs.
+
+    ``canonical``: ignore the punctuation-spacing convention (see module docstring).
+    """
     refs, hyps = list(refs), list(hyps)
     if len(refs) != len(hyps):
         raise ValueError(f"got {len(refs)} references but {len(hyps)} hypotheses")
@@ -77,6 +87,8 @@ def score(
     char_edits = ref_chars = word_edits = ref_words = exact = 0
     for ref, hyp in zip(refs, hyps, strict=True):
         ref, hyp = normalize(ref, form), normalize(hyp, form)
+        if canonical:
+            ref, hyp = canonical_spacing(ref), canonical_spacing(hyp)
         char_edits += edit_distance(ref, hyp)
         ref_chars += len(ref)
         ref_w, hyp_w = ref.split(), hyp.split()
