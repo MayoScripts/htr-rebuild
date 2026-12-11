@@ -6,13 +6,14 @@
 
 Runs the model once (batch size 1 and padding as in htr.recog.predict), caches per-line
 log-probabilities, grid-searches alpha/beta with CTC beam search, and writes
-{"alpha", "beta", "cer", "greedy_cer", "grid"}. A manifest with test samples is refused.
+{"alpha", "beta", "cer", "greedy_cer", "grid", "run"}. A manifest with test samples is refused.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 from functools import partial
 from pathlib import Path
 
@@ -21,8 +22,15 @@ from torch.utils.data import DataLoader
 
 from htr.data.manifest import read_manifest
 from htr.eval.metrics import score
+from htr.provenance import provenance
 from htr.recog.data import PAD_MULTIPLE, LineDataset, WidthBucketSampler, collate
-from htr.recog.infer import decode_batch, load_checkpoint, log_probs_batch, pick_device
+from htr.recog.infer import (
+    checkpoint_info,
+    decode_batch,
+    load_checkpoint,
+    log_probs_batch,
+    pick_device,
+)
 from htr.recog.lm import CharNGramLM, tune
 from htr.recog.model import CRNN
 
@@ -80,6 +88,17 @@ def main(argv: list[str] | None = None) -> None:
     )
     best = tune(lps, refs, charset.chars, CharNGramLM.load(args.lm), beam_width=args.beam)
     best["greedy_cer"] = score(refs, greedy).cer
+    best["run"] = {
+        **provenance(
+            "htr.recog.lm_tune", sys.argv[1:] if argv is None else argv, pick_device(args.device)
+        ),
+        **checkpoint_info(args.ckpt),
+        "manifest": args.manifest,
+        "batch_size": args.batch_size,
+        "pad_multiple": args.pad_multiple,
+        "lm": args.lm,
+        "beam": args.beam,
+    }
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(best, indent=2), encoding="utf-8")
     print(

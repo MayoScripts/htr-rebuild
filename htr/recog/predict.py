@@ -13,6 +13,8 @@ output depends on what it is batched with. Larger batches are faster but change 
 
 Each line: {"id", "text", "confidence", "seconds"}. Seconds = model + decode time per
 sample (batch time / batch size, beam search included), excluding disk I/O.
+Next to it, <out>.meta.json records the checkpoint, manifest, batch size, padding, LM settings,
+commit and device; htr.eval.run copies it into the score.
 Confidence always comes from the greedy path (post-CTC mean, see infer.decode_batch).
 """
 
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from functools import partial
 from pathlib import Path
@@ -28,8 +31,16 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from htr.provenance import provenance
 from htr.recog.data import PAD_MULTIPLE, LineDataset, WidthBucketSampler, collate
-from htr.recog.infer import decode_batch, load_checkpoint, log_probs_batch, pick_device, sync
+from htr.recog.infer import (
+    checkpoint_info,
+    decode_batch,
+    load_checkpoint,
+    log_probs_batch,
+    pick_device,
+    sync,
+)
 from htr.recog.model import CRNN
 
 
@@ -118,6 +129,18 @@ def main(argv: list[str] | None = None) -> None:
     if args.lm_params:
         tuned = json.loads(Path(args.lm_params).read_text(encoding="utf-8"))
         args.alpha, args.beta = tuned["alpha"], tuned["beta"]
+    meta = {
+        **provenance(
+            "htr.recog.predict", sys.argv[1:] if argv is None else argv, pick_device(args.device)
+        ),
+        **checkpoint_info(args.ckpt),
+        "manifest": args.manifest,
+        "batch_size": args.batch_size,
+        "pad_multiple": args.pad_multiple,
+        "limit": args.limit,
+    }
+    if args.lm:
+        meta["lm"] = {"path": args.lm, "alpha": args.alpha, "beta": args.beta, "beam": args.beam}
     preds = predict(
         args.ckpt,
         args.manifest,
@@ -135,6 +158,7 @@ def main(argv: list[str] | None = None) -> None:
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.writelines(json.dumps(pr, ensure_ascii=False) + "\n" for pr in preds)
+    Path(f"{args.out}.meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"wrote {len(preds)} predictions -> {args.out}")
 
 

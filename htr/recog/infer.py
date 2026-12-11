@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import torch
@@ -54,6 +55,18 @@ def log_probs_batch(logits: torch.Tensor, lengths: torch.Tensor) -> list:
     """Per-sample (T_b, C) float32 numpy log-probabilities, for beam search / LM decoding."""
     lp = logits.float().log_softmax(2).cpu().numpy()
     return [lp[: int(lengths[b]), b, :] for b in range(lp.shape[1])]
+
+
+def checkpoint_info(path: Path | str) -> dict:
+    """Which weights these are: file hash, epoch and the commit that trained them."""
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    return {
+        "checkpoint": Path(path).as_posix(),
+        "checkpoint_sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16],
+        "checkpoint_epoch": ckpt.get("epoch"),
+        # None: trained before checkpoints recorded it
+        "trained_at_commit": ckpt.get("provenance", {}).get("commit"),
+    }
 
 
 def load_checkpoint(path: Path | str, device: torch.device):

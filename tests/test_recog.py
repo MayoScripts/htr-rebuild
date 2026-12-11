@@ -576,3 +576,21 @@ def test_lm_tune_sees_the_same_log_probs_as_predict(tiny_dataset, tmp_path):
     with np.load(npz) as z:
         for lp, p in zip(lps, preds, strict=True):
             assert np.allclose(lp, z[p["id"]], atol=1e-2)
+
+
+def test_score_records_where_it_came_from(tiny_dataset, tmp_path):
+    from htr.eval import run as eval_run
+    from htr.recog import predict, train
+
+    train.main(_tiny_args(tiny_dataset, tmp_path / "runs"))
+    ckpt, manifest = str(tmp_path / "runs" / "t" / "best.pt"), str(tiny_dataset / "val.jsonl")
+    out, scored = str(tmp_path / "p.jsonl"), tmp_path / "score.json"
+    common = ["--ckpt", ckpt, "--manifest", manifest, "--out", out, "--device", "cpu"]
+    predict.main([*common, "--workers", "0"])
+    eval_run.main(["--manifest", manifest, "--predictions", out, "--out", str(scored)])
+    r = json.loads(scored.read_text(encoding="utf-8"))
+    made = r["prediction_run"]
+    assert r["scored_at"]["commit"] == made["commit"] == made["trained_at_commit"]
+    assert made["checkpoint"].endswith("t/best.pt") and made["checkpoint_epoch"] == 1
+    assert made["manifest"] == r["manifest"] == manifest
+    assert (made["batch_size"], made["pad_multiple"]) == (1, 32)

@@ -7,8 +7,11 @@ Predictions: JSONL, one object per line: {"id": ..., "text": ..., "seconds": opt
 Scores come twice: strict (cer, wer, exact_match) and punctuation-spacing-insensitive
 (cer_ps, wer_ps, exact_match_ps), which compares IAM's tokenized style fairly with natural text.
 
+The score also records the commit, and the checkpoint, batch size, padding and device from the
+<predictions>.meta.json that htr.recog.predict writes ("prediction_run": null without one).
+
 Time per sample is reported as mean, median and p90 over the predictions in file order, leaving
-out the first one: it pays for model warm-up.
+out the first batch: it pays for model warm-up.
 
 A sample with no prediction counts as an empty prediction (a full miss) and is reported,
 so a crashed or partial run can never look better than it is.
@@ -25,6 +28,7 @@ import numpy as np
 
 from htr.data.manifest import read_manifest
 from htr.eval.metrics import score
+from htr.provenance import git_state
 
 
 def read_predictions(path: Path | str) -> dict[str, dict]:
@@ -70,6 +74,9 @@ def evaluate(manifest: Path | str, predictions: Path | str, label: str = "") -> 
             f"{len(unknown)} predictions for ids not in the manifest, e.g. {unknown[:3]}"
         )
 
+    meta_path = Path(f"{predictions}.meta.json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else None
+
     missing = [s.id for s in samples if s.id not in preds]
     refs = [s.text for s in samples]
     hyps = [preds[s.id]["text"] if s.id in preds else "" for s in samples]
@@ -85,7 +92,9 @@ def evaluate(manifest: Path | str, predictions: Path | str, label: str = "") -> 
         "wer_ps": ps.wer,
         "exact_match_ps": ps.exact_match,
         "missing_predictions": len(missing),
-        **timing(preds),
+        **timing(preds, warmup=meta["batch_size"] if meta else 1),
+        "scored_at": git_state(),
+        "prediction_run": meta,
     }
 
 
@@ -120,6 +129,8 @@ def main(argv: list[str] | None = None) -> None:
     r = evaluate(args.manifest, args.predictions, args.label)
     if r["missing_predictions"]:
         print(f"WARNING: {r['missing_predictions']} samples had no prediction (scored as empty)")
+    if r["prediction_run"] is None:
+        print(f"WARNING: no {args.predictions}.meta.json: checkpoint and batch size not recorded")
     print(MD_HEADER)
     print(markdown_row(r))
     if args.out:
