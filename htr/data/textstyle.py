@@ -7,8 +7,10 @@ Training on both teaches two conventions for the same ink, so:
 
 - ``natural(text)`` rewrites tokenized text in the natural convention (training labels).
 - ``canonical_spacing(text)`` maps either convention to one form, for scores that ignore the
-  convention (``cer_ps`` / ``wer_ps``): no space before closing punctuation or after an opening
-  bracket, and every quote mark or apostrophe spaced on both sides.
+  convention (``cer_ps`` / ``wer_ps``): clitics joined ("it's"), no space before closing
+  punctuation or after an opening bracket, double quotes spaced on both sides, and a single
+  quote spaced only at a word edge. An apostrophe inside a word is a character like any other:
+  writing "dont" for "don't" costs one edit.
 
 A quote mark can open on one line and close on the next, so ``natural`` decides open vs close
 from position (line start/end), alternation within the line, and the token before it
@@ -23,7 +25,12 @@ import re
 _SPACE_BEFORE_CLOSER = re.compile(r"\s+(?=[.,;:!?)\]])")
 _SPACE_AFTER_OPENER = re.compile(r"(?<=[(\[])\s+")
 _SPACE_BEFORE_CLITIC = re.compile(r"\s+(?='(?:s|t|re|ve|ll|d|m)\b|n't\b)")
-_QUOTE = re.compile(r"\s*([\"'])\s*")
+# Scoring only: the clitic must end there, so the opening quote in "the 's' key" is left alone.
+_SPACE_BEFORE_WHOLE_CLITIC = re.compile(
+    r"(?<=\w)\s+(?='(?:s|t|re|ve|ll|d|m)(?=[\s.,;:!?)\]\"]|$)|n't\b)"
+)
+_DOUBLE_QUOTE = re.compile(r"\s*\"\s*")
+_EDGE_SINGLE_QUOTE = re.compile(r"\s*(?:(?<!\w)'|'(?!\w))\s*")
 QUOTES = ('"', "'")
 
 
@@ -75,7 +82,9 @@ def natural(text: str) -> str:
 def canonical_spacing(text: str) -> str:
     """One spacing for both conventions, for convention-insensitive scoring."""
     text = " ".join(text.split())
+    text = _SPACE_BEFORE_WHOLE_CLITIC.sub("", text)
     text = _SPACE_BEFORE_CLOSER.sub("", text)
     text = _SPACE_AFTER_OPENER.sub("", text)
-    text = _QUOTE.sub(r" \1 ", text)
+    text = _DOUBLE_QUOTE.sub(' " ', text)
+    text = _EDGE_SINGLE_QUOTE.sub(" ' ", text)
     return " ".join(text.split())

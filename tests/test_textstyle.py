@@ -48,6 +48,21 @@ def test_canonical_keeps_real_differences():
     assert canonical_spacing("a, b") != canonical_spacing("a. b")
 
 
+@pytest.mark.parametrize(
+    ("ref", "hyp", "edits"),
+    [
+        ("don't", "dont", 1),  # an apostrophe is one character
+        ("it 's", "its", 1),  # ... in IAM's tokenized labels too
+        ("do n't go", "don't go", 0),
+        ("Roy 's hat", "Roy's hat", 0),
+        ('he said " no "', 'he said "no"', 0),
+        ("the 's' key", "the ' s ' key", 0),  # a quoted letter is not a clitic
+    ],
+)
+def test_apostrophes_cost_one_edit_and_spacing_costs_none(ref, hyp, edits):
+    assert score([ref], [hyp], canonical=True).char_edits == edits
+
+
 def test_spacing_insensitive_score():
     refs, hyps = ["Exchange .", "it 's here"], ["Exchange.", "it's here"]
     assert score(refs, hyps).cer > 0
