@@ -4,7 +4,7 @@ import pytest
 
 from htr.baselines.trivial import predict
 from htr.data.manifest import Sample, write_manifest
-from htr.eval.run import evaluate, main
+from htr.eval.run import evaluate, main, timing
 
 
 @pytest.fixture
@@ -49,15 +49,24 @@ def test_unknown_ids_rejected(manifest, tmp_path):
         evaluate(manifest, preds)
 
 
-def test_seconds_are_averaged(manifest, tmp_path):
+def test_timing_leaves_out_the_warm_up_sample():
+    # file order, not manifest order: the first prediction made is the slow one
+    r = timing({str(i): {"seconds": s} for i, s in enumerate([9.0, 0.1, 0.2, 0.3])})
+    assert r["seconds_per_sample"] == pytest.approx(0.2) and r["warmup_excluded"] == 1
+    assert r["seconds_p50"] == pytest.approx(0.2) and r["seconds_p90"] == pytest.approx(0.28)
+    assert timing({"a": {"seconds": 0.5}})["warmup_excluded"] == 0
+    assert timing({"a": {}})["seconds_p50"] is None
+
+
+def test_first_prediction_in_the_file_is_the_warm_up(manifest, tmp_path):
     preds = _write_preds(
         tmp_path / "p.jsonl",
         [
+            {"id": "s2", "text": "a dog", "seconds": 4.0},
             {"id": "s1", "text": "the cat", "seconds": 0.2},
-            {"id": "s2", "text": "a dog", "seconds": 0.4},
         ],
     )
-    assert evaluate(manifest, preds)["seconds_per_sample"] == pytest.approx(0.3)
+    assert evaluate(manifest, preds)["seconds_per_sample"] == pytest.approx(0.2)
 
 
 def test_mode_baseline_skips_whitespace(manifest, tmp_path):

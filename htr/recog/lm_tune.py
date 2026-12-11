@@ -4,8 +4,9 @@
         --manifest data/iam/val.jsonl --lm runs/lm/iam-char6.json.gz \
         --out runs/b0-iam/lm-params.json
 
-Runs the model once, caches per-line log-probabilities, grid-searches alpha/beta with
-CTC beam search, and writes {"alpha", "beta", "cer", "greedy_cer"}.
+Runs the model once (batch size 1 and padding as in htr.recog.predict), caches per-line
+log-probabilities, grid-searches alpha/beta with CTC beam search, and writes
+{"alpha", "beta", "cer", "greedy_cer", "grid"}. A manifest with test samples is refused.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
 
+from htr.data.manifest import read_manifest
 from htr.eval.metrics import score
 from htr.recog.data import PAD_MULTIPLE, LineDataset, WidthBucketSampler, collate
 from htr.recog.infer import decode_batch, load_checkpoint, log_probs_batch, pick_device
@@ -32,13 +34,14 @@ def collect(
     device_name: str = "auto",
     limit: int | None = None,
     pad_multiple: int = PAD_MULTIPLE,
+    batch_size: int = 1,
 ):
     device = pick_device(device_name)
     model, charset, cfg = load_checkpoint(ckpt, device)
     ds = LineDataset(manifest, charset, cfg["height"], limit=limit, margin=cfg.get("margin", 0))
     dl = DataLoader(
         ds,
-        batch_sampler=WidthBucketSampler(ds.widths, 32, shuffle=False),
+        batch_sampler=WidthBucketSampler(ds.widths, batch_size, shuffle=False),
         collate_fn=partial(collate, pad_multiple=pad_multiple),
         num_workers=0,
     )
@@ -59,6 +62,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--lm", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--beam", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=1)
     p.add_argument(
         "--pad-multiple",
         type=int,
@@ -68,9 +72,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--device", default="auto")
     p.add_argument("--limit", type=int, default=None)
     args = p.parse_args(argv)
+    if any(s.split == "test" for s in read_manifest(args.manifest)):
+        p.error(f"{args.manifest} holds test samples: tune on val")
 
     lps, refs, greedy, charset = collect(
-        args.ckpt, args.manifest, args.device, args.limit, args.pad_multiple
+        args.ckpt, args.manifest, args.device, args.limit, args.pad_multiple, args.batch_size
     )
     best = tune(lps, refs, charset.chars, CharNGramLM.load(args.lm), beam_width=args.beam)
     best["greedy_cer"] = score(refs, greedy).cer

@@ -547,3 +547,32 @@ def test_inference_pads_like_training_with_true_output_lengths(tiny_dataset, tmp
     assert seen[32] == [-(-w // 32) * 32 for w in seen[1]] and seen[32] != seen[1]
     with np.load(tmp_path / "1.npz") as a, np.load(tmp_path / "32.npz") as b:
         assert all(a[k].shape == b[k].shape for k in a.files)
+
+
+def test_lm_tune_refuses_test_samples(tiny_dataset, tmp_path, capsys):
+    from htr.recog import lm_tune
+
+    with pytest.raises(SystemExit):
+        lm_tune.main(
+            [
+                "--ckpt", "none.pt", "--manifest", str(tiny_dataset / "test.jsonl"),
+                "--lm", "none.gz", "--out", str(tmp_path / "x.json"),
+            ]
+        )  # fmt: skip
+    assert "tune on val" in capsys.readouterr().err
+
+
+def test_lm_tune_sees_the_same_log_probs_as_predict(tiny_dataset, tmp_path):
+    """Tuned weights only transfer if tuning and prediction run the model the same way."""
+    import numpy as np
+
+    from htr.recog import lm_tune, predict, train
+
+    train.main(_tiny_args(tiny_dataset, tmp_path / "runs"))
+    ckpt, val = str(tmp_path / "runs" / "t" / "best.pt"), str(tiny_dataset / "val.jsonl")
+    lps, *_ = lm_tune.collect(ckpt, val, "cpu")
+    npz = tmp_path / "lp.npz"
+    preds = predict.predict(ckpt, val, device_name="cpu", workers=0, save_logprobs=str(npz))
+    with np.load(npz) as z:
+        for lp, p in zip(lps, preds, strict=True):
+            assert np.allclose(lp, z[p["id"]], atol=1e-2)

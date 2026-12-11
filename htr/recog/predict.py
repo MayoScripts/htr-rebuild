@@ -1,12 +1,15 @@
 """Run a trained recognizer over a manifest and write predictions for htr.eval.run.
 
     uv run python -m htr.recog.predict --ckpt runs/b0-iam/best.pt \
-        --manifest data/iam/test.jsonl --out runs/b0-iam/iam-test.jsonl
+        --manifest data/iam/val.jsonl --out runs/b0-iam/iam-val.jsonl
 
     # with a character n-gram LM (beam search); alpha/beta from htr.recog.lm_tune
     uv run python -m htr.recog.predict --ckpt runs/b0-iam/best.pt \
-        --manifest data/iam/test.jsonl --out runs/b0-iam/iam-test-lm.jsonl \
+        --manifest data/iam/val.jsonl --out runs/b0-iam/iam-val-lm.jsonl \
         --lm runs/lm/iam-char6.json.gz --lm-params runs/b0-iam/lm-params.json
+
+Batch size 1 is the default and the reporting protocol: the BiLSTM reads padding, so a line's
+output depends on what it is batched with. Larger batches are faster but change some outputs.
 
 Each line: {"id", "text", "confidence", "seconds"}. Seconds = model + decode time per
 sample (batch time / batch size, beam search included), excluding disk I/O.
@@ -34,7 +37,7 @@ from htr.recog.model import CRNN
 def predict(
     ckpt: str,
     manifest: str,
-    batch_size: int = 32,
+    batch_size: int = 1,
     device_name: str = "auto",
     workers: int = 2,
     limit: int | None = None,
@@ -93,7 +96,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--ckpt", required=True)
     p.add_argument("--manifest", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--batch-size", type=int, default=1)
     p.add_argument(
         "--pad-multiple",
         type=int,

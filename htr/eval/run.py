@@ -1,11 +1,14 @@
 """Score a predictions file against a dataset manifest.
 
-    uv run python -m htr.eval.run --manifest data/iam/test.jsonl \
-        --predictions runs/b0/test.jsonl --label "B0 CTC" --out results/b0-iam-test.json
+    uv run python -m htr.eval.run --manifest data/iam/val.jsonl \
+        --predictions runs/b0-iam/iam-val.jsonl --label "B0" --out runs/b0-iam/iam-val-score.json
 
 Predictions: JSONL, one object per line: {"id": ..., "text": ..., "seconds": optional}.
 Scores come twice: strict (cer, wer, exact_match) and punctuation-spacing-insensitive
 (cer_ps, wer_ps, exact_match_ps), which compares IAM's tokenized style fairly with natural text.
+
+Time per sample is reported as mean, median and p90 over the predictions in file order, leaving
+out the first one: it pays for model warm-up.
 
 A sample with no prediction counts as an empty prediction (a full miss) and is reported,
 so a crashed or partial run can never look better than it is.
@@ -17,6 +20,8 @@ import argparse
 import json
 from dataclasses import asdict
 from pathlib import Path
+
+import numpy as np
 
 from htr.data.manifest import read_manifest
 from htr.eval.metrics import score
@@ -37,6 +42,23 @@ def read_predictions(path: Path | str) -> dict[str, dict]:
     return preds
 
 
+def timing(preds: dict[str, dict], warmup: int = 1) -> dict:
+    """Seconds per sample, without the first ``warmup`` predictions (file order = run order)."""
+    seconds = [p["seconds"] for p in preds.values() if "seconds" in p]
+    if len(seconds) > warmup:
+        seconds = seconds[warmup:]
+    else:
+        warmup = 0  # too few to drop any
+    if not seconds:
+        return dict.fromkeys(("seconds_per_sample", "seconds_p50", "seconds_p90"))
+    return {
+        "seconds_per_sample": sum(seconds) / len(seconds),
+        "seconds_p50": float(np.percentile(seconds, 50)),
+        "seconds_p90": float(np.percentile(seconds, 90)),
+        "warmup_excluded": warmup,
+    }
+
+
 def evaluate(manifest: Path | str, predictions: Path | str, label: str = "") -> dict:
     samples = read_manifest(manifest)
     preds = read_predictions(predictions)
@@ -54,7 +76,6 @@ def evaluate(manifest: Path | str, predictions: Path | str, label: str = "") -> 
     scores = score(refs, hyps)
     ps = score(refs, hyps, canonical=True)
 
-    seconds = [preds[s.id]["seconds"] for s in samples if "seconds" in preds.get(s.id, {})]
     return {
         "label": label,
         "manifest": str(manifest),
@@ -64,12 +85,16 @@ def evaluate(manifest: Path | str, predictions: Path | str, label: str = "") -> 
         "wer_ps": ps.wer,
         "exact_match_ps": ps.exact_match,
         "missing_predictions": len(missing),
-        "seconds_per_sample": (sum(seconds) / len(seconds)) if seconds else None,
+        **timing(preds),
     }
 
 
 def markdown_row(r: dict) -> str:
-    sps = f"{r['seconds_per_sample'] * 1000:.1f} ms" if r["seconds_per_sample"] else "-"
+    sps = (
+        f"{r['seconds_p50'] * 1000:.1f} / {r['seconds_p90'] * 1000:.1f} ms"
+        if r["seconds_p50"] is not None
+        else "-"
+    )
     return (
         f"| {r['label'] or '-'} | {Path(r['manifest']).parent.name}/{Path(r['manifest']).stem} "
         f"| {r['n_samples']} | {r['cer'] * 100:.2f}% | {r['wer'] * 100:.2f}% "
@@ -79,7 +104,7 @@ def markdown_row(r: dict) -> str:
 
 
 MD_HEADER = (
-    "| Model | Data | N | CER | WER | CER (ps) | WER (ps) | Exact | Time/sample | Missing |\n"
+    "| Model | Data | N | CER | WER | CER (ps) | WER (ps) | Exact | Time p50 / p90 | Missing |\n"
     "|---|---|---|---|---|---|---|---|---|---|"
 )
 
