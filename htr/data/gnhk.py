@@ -135,10 +135,12 @@ def convert(
     names = sorted(p["source-ref"] for p in pages["train"])
     val_names = set(rng.sample(names, round(len(names) * val_pages)))
     samples: dict[str, list[Sample]] = {"train": [], "val": [], "test": []}
-    stats = {"lines": 0, "skipped_special": 0, "skipped_out_of_page": 0, "pages": 0}
+    by_source = {}
     for src, plist in pages.items():
         if src not in only:
             continue
+        stats = {"lines": 0, "skipped_special": 0, "skipped_out_of_page": 0, "pages": 0}
+        by_source[src] = stats
         img_dir = sources[src].parent
         for page in plist:
             name = page["source-ref"]
@@ -183,14 +185,17 @@ def convert(
         if (out / "DATASET.json").exists()
         else {}
     )
-    stats = {k: old.get(k, 0) + v if len(only) == 1 else v for k, v in stats.items()}
+    # kept per official split, so converting one split again replaces its counts
+    by_source = {**old.get("by_source", {}), **by_source}
+    totals = {k: sum(s[k] for s in by_source.values()) for k in next(iter(by_source.values()))}
     meta = {
         **old,
         "source": "GNHK, GoodNotes, CC BY 4.0 (Kaggle SageMaker-manifest mirror)",
         "lines_rebuilt_from_geometry": True,
         "val_pages": sorted(val_names),
         "height": HEIGHT,
-        **stats,
+        **totals,
+        "by_source": by_source,
         **counts,
     }
     (out / "DATASET.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")

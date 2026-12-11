@@ -2,7 +2,7 @@ import json
 
 from PIL import Image
 
-from htr.data.gnhk import Word, crop_line, group_lines
+from htr.data.gnhk import Word, convert, crop_line, group_lines
 from htr.data.manifest import Sample, read_manifest, write_manifest
 from htr.data.mix import mix
 
@@ -49,3 +49,30 @@ def test_mix_points_into_sources_without_copying(tmp_path):
     assert json.loads((out / "DATASET.json").read_text(encoding="utf-8"))["val_from"][0].endswith(
         "a"
     )
+
+
+def _page(folder, split, name, words):
+    folder.mkdir(parents=True)
+    Image.new("L", (400, 120), 255).save(folder / name)
+    texts = [
+        {
+            "text": w.text,
+            "polygon": [
+                {"x": x, "y": y} for x, y in ((w.x0, 20), (w.x1, 20), (w.x1, 50), (w.x0, 50))
+            ],
+        }
+        for w in words
+    ]
+    page = {"source-ref": name, "annotations": {"texts": texts}}
+    (folder / f"{split}.manifest").write_text(json.dumps(page) + "\n", encoding="utf-8")
+
+
+def test_gnhk_counts_stay_right_when_one_split_is_converted_again(tmp_path):
+    raw, out = tmp_path / "raw", tmp_path / "gnhk"
+    _page(raw / "train_data" / "train", "train", "a.png", [_w("hello", 20, 20)])
+    _page(raw / "test_data" / "test", "test", "b.png", [_w("%math%", 20, 20)])
+    keys = ("lines", "skipped_special", "pages", "train", "test")
+    full = convert(raw, out)
+    assert [full[k] for k in keys] == [1, 1, 2, 1, 0]
+    again = convert(raw, out, only=("test",))
+    assert {k: again[k] for k in keys} == {k: full[k] for k in keys}
