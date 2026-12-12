@@ -503,7 +503,10 @@ def test_run_records_how_it_was_started(tiny_dataset, tmp_path):
     assert info["torch"] == torch.__version__
     first = (run / "train.log").read_text(encoding="utf-8").splitlines()[0]
     assert info["command"] in first and f"commit {info['commit']}" in first and "seed 0" in first
-    ckpt = torch.load(run / "best.pt", weights_only=False)
+    for name in ("best.pt", "last.pt"):  # plain types only: both load without unpickling code
+        ckpt = torch.load(run / name, weights_only=True)
+        assert ckpt["epoch"] == 1
+    ckpt = torch.load(run / "best.pt", weights_only=True)
     assert ckpt["provenance"]["commit"] == info["commit"]
 
     # a resume keeps config.json, logs the launch and says which arguments changed

@@ -48,7 +48,7 @@ def provenance(module: str, argv: list[str], device=None) -> dict:
         info["device_name"] = (
             torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor()
         )
-        info["torch"] = torch.__version__
+        info["torch"] = str(torch.__version__)  # a str subclass, which safe loading refuses
         info["cuda"] = torch.version.cuda if device.type == "cuda" else None
     return info
 
