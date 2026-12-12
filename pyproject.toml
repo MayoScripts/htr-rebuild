@@ -35,6 +35,7 @@ packages = ["htr"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-rs"  # say which tests were skipped, and why
 pythonpath = ["."]
 
 [tool.ruff]

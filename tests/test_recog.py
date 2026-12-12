@@ -191,7 +191,7 @@ def test_augment_never_crops_ink():
         third = out.width // 3
         left = out.crop((0, 0, third, out.height))
         right = out.crop((out.width - third, 0, out.width, out.height))
-        assert min(left.getdata()) < 128 and min(right.getdata()) < 128
+        assert left.getextrema()[0] < 128 and right.getextrema()[0] < 128
 
 
 def test_train_dataset_augments_by_default_and_can_be_disabled(tiny_dataset):

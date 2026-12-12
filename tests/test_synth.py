@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("fontTools")
+pytest.importorskip(
+    "fontTools", reason="synthetic-data tests need fontTools: uv sync --extra synth"
+)
 
 from htr.data.manifest import read_manifest
 from htr.synth.corpus import chunk, ngrams, protected_ngrams, select
