@@ -3,6 +3,9 @@
     uv run python -m htr.data.prepare iam hindi            # full export
     uv run python -m htr.data.prepare iam --limit 50       # quick smoke test
 
+Sample ids are row numbers, so the export is pinned to a fixed dataset revision (SOURCES);
+--revision picks another one.
+
 Sources (both use writer-independent splits):
     iam   -> Teklia/IAM-line: IAM lines, RWTH split (6,482 / 976 / 2,915),
              images pre-resized by Teklia to 128 px height.
@@ -25,11 +28,13 @@ from htr.data.manifest import Sample, summarize, write_manifest
 SOURCES: dict[str, dict] = {
     "iam": {
         "repo": "Teklia/IAM-line",
+        "revision": "fbdad97500ce54635c0d1ba306bf535cb40656cf",
         "script": "latin",
         "splits": {"train": "train", "validation": "val", "test": "test"},
     },
     "hindi": {
         "repo": "c3rl/IIIT-INDIC-HW-WORDS-Hindi",
+        "revision": "2a27244ff5f5f5eaaf86aa4b9411beb356921f51",
         "script": "devanagari",
         "splits": {"train": "train", "validation": "val", "test": "test"},
     },
@@ -65,16 +70,20 @@ def export_split(
     return samples
 
 
-def prepare(name: str, root: Path | str = "data", limit: int | None = None) -> dict:
+def prepare(
+    name: str,
+    root: Path | str = "data",
+    limit: int | None = None,
+    revision: str | None = None,
+) -> dict:
     try:
         from datasets import load_dataset
-        from huggingface_hub import HfApi
     except ImportError as e:  # pragma: no cover - exercised on the Mac, not in CI
         raise SystemExit("Missing data extras. Run: uv sync --extra data") from e
 
     cfg = SOURCES[name]
     out_dir = Path(root) / name
-    revision = HfApi().dataset_info(cfg["repo"]).sha  # pin for reproducibility
+    revision = revision or cfg["revision"]
     ds = load_dataset(cfg["repo"], revision=revision)
 
     report = {"name": name, "repo": cfg["repo"], "revision": revision, "limit": limit, "splits": {}}
@@ -99,9 +108,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("names", nargs="+", choices=sorted(SOURCES))
     p.add_argument("--root", default="data")
     p.add_argument("--limit", type=int, default=None, help="max samples per split (smoke test)")
+    p.add_argument("--revision", default=None, help="dataset commit (default: the pinned one)")
     args = p.parse_args(argv)
+    if args.revision and len(args.names) > 1:
+        p.error("--revision applies to one dataset at a time")
     for name in args.names:
-        prepare(name, args.root, args.limit)
+        prepare(name, args.root, args.limit, args.revision)
 
 
 if __name__ == "__main__":
