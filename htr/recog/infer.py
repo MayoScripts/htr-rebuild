@@ -59,7 +59,7 @@ def log_probs_batch(logits: torch.Tensor, lengths: torch.Tensor) -> list:
 
 def checkpoint_info(path: Path | str) -> dict:
     """Which weights these are: file hash, epoch and the commit that trained them."""
-    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    ckpt = torch.load(path, map_location="cpu", weights_only=True)
     return {
         "checkpoint": Path(path).as_posix(),
         "checkpoint_sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16],

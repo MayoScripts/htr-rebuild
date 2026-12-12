@@ -597,3 +597,13 @@ def test_score_records_where_it_came_from(tiny_dataset, tmp_path):
     assert made["checkpoint"].endswith("t/best.pt") and made["checkpoint_epoch"] == 1
     assert made["manifest"] == r["manifest"] == manifest
     assert (made["batch_size"], made["pad_multiple"]) == (1, 32)
+
+
+def test_checkpoint_info_never_unpickles_code(tmp_path):
+    import pickle
+
+    from htr.recog.infer import checkpoint_info
+
+    torch.save({"epoch": 1, "x": tmp_path}, tmp_path / "odd.pt")  # a Path is not a plain type
+    with pytest.raises(pickle.UnpicklingError):
+        checkpoint_info(tmp_path / "odd.pt")
