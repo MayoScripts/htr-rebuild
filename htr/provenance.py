@@ -15,7 +15,8 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def git_state(repo: Path = REPO) -> dict:
-    """{"commit", "dirty"}: dirty counts untracked files too. "unknown"/None without git."""
+    """{"commit", "dirty"}: dirty counts untracked files too. "unknown"/None without git, or
+    when repo only sits inside another project's repository."""
 
     def git(*args: str) -> str:
         return subprocess.run(
@@ -27,9 +28,14 @@ def git_state(repo: Path = REPO) -> dict:
         ).stdout.strip()
 
     try:
-        return {"commit": git("rev-parse", "--short", "HEAD"), "dirty": bool(git("status", "-s"))}
+        if Path(git("rev-parse", "--show-toplevel")).samefile(repo):
+            return {
+                "commit": git("rev-parse", "--short", "HEAD"),
+                "dirty": bool(git("status", "-s")),
+            }
     except (OSError, subprocess.SubprocessError):
-        return {"commit": "unknown", "dirty": None}
+        pass
+    return {"commit": "unknown", "dirty": None}
 
 
 def provenance(module: str, argv: list[str], device=None) -> dict:

@@ -541,6 +541,23 @@ def test_git_state_without_a_repo(tmp_path):
     assert git_state(tmp_path) == {"commit": "unknown", "dirty": None}
 
 
+def test_git_state_ignores_a_repo_around_the_source(tmp_path):
+    """Source unpacked inside another project must not record that project's commit."""
+    import subprocess
+
+    from htr.provenance import git_state
+
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run(
+        [*git, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"], check=True
+    )
+    inner = tmp_path / "vendored"
+    inner.mkdir()
+    assert git_state(tmp_path)["commit"] != "unknown"
+    assert git_state(inner) == {"commit": "unknown", "dirty": None}
+
+
 def test_inference_pads_like_training_with_true_output_lengths(tiny_dataset, tmp_path):
     """Padding changes what the model sees, never how many frames are decoded."""
     import numpy as np
