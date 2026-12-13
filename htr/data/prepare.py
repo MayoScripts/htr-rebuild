@@ -79,7 +79,7 @@ def prepare(
     try:
         from datasets import load_dataset
     except ImportError as e:  # pragma: no cover - exercised on the Mac, not in CI
-        raise SystemExit("Missing data extras. Run: uv sync --extra data") from e
+        raise SystemExit("Missing data extras. Run: uv sync --inexact --extra data") from e
 
     cfg = SOURCES[name]
     out_dir = Path(root) / name

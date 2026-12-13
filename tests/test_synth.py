@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip(
-    "fontTools", reason="synthetic-data tests need fontTools: uv sync --extra synth"
+    "fontTools", reason="synthetic-data tests need fontTools: uv sync --inexact --extra synth"
 )
 
 from htr.data.manifest import read_manifest
