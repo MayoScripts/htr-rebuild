@@ -55,11 +55,11 @@ def make_logger(path: Path):
 def prepare_run_dir(run: Path, resume: bool, overwrite: bool) -> bool:
     """Make the run folder safe to write to. Returns True if there is a run to resume."""
     run.mkdir(parents=True, exist_ok=True)
-    if not (run / "metrics.jsonl").exists() and not (run / "last.pt").exists():
+    if not any((run / f).exists() for f in ("metrics.jsonl", "last.pt", "best.pt")):
         return False  # nothing trained here yet: --resume then simply starts the run
     if resume:
         if not (run / "last.pt").exists():
-            raise SystemExit(f"{run} has metrics.jsonl but no last.pt: cannot --resume")
+            raise SystemExit(f"{run} already holds a run but no last.pt: cannot --resume")
         return True
     if not overwrite:
         raise SystemExit(f"{run} already holds a run: pass --resume or --overwrite")

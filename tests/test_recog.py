@@ -480,6 +480,25 @@ def test_used_run_folder_needs_resume_or_overwrite(tiny_dataset, tmp_path):
     assert len((run / "metrics.jsonl").read_text(encoding="utf-8").splitlines()) == 1
 
 
+def test_a_folder_with_only_a_checkpoint_counts_as_used(tiny_dataset, tmp_path):
+    """E.g. a downloaded best.pt: training must not replace it without a word."""
+    from htr.recog import train
+
+    args = _tiny_args(tiny_dataset, tmp_path / "runs")
+    run = tmp_path / "runs" / "t"
+    run.mkdir(parents=True)
+    (run / "best.pt").write_bytes(b"a checkpoint from elsewhere")
+    with pytest.raises(SystemExit, match="--resume or --overwrite"):
+        train.main(args)
+    with pytest.raises(SystemExit, match="no last.pt"):
+        train.main([*args, "--resume"])
+    assert (run / "best.pt").read_bytes() == b"a checkpoint from elsewhere"
+
+    train.main([*args, "--overwrite"])
+    (old,) = run.glob("old-*")
+    assert (old / "best.pt").read_bytes() == b"a checkpoint from elsewhere"
+
+
 def test_resume_without_checkpoint_stops_but_an_empty_folder_starts(tiny_dataset, tmp_path):
     from htr.recog import train
 
