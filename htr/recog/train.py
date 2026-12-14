@@ -6,7 +6,8 @@
     uv run python -m htr.recog.train --data data/iam --name b0-iam
     uv run python -m htr.recog.train --data data/hindi --name b0-hindi --batch-size 64
 
-Writes runs/<name>/: best.pt (lowest val CER), last.pt (for --resume), charset.json,
+Writes runs/<name>/: best.pt (last epoch to improve val CER by at least --min-delta),
+last.pt (for --resume), charset.json,
 config.json (arguments + commit, command, device, versions), metrics.jsonl (one line per epoch),
 train.log, and launches.jsonl (one line per start or resume).
 

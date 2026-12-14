@@ -1,8 +1,8 @@
 """B0: CRNN-CTC. Same family as the 2023 legacy model (CNN -> BiLSTM -> CTC), rebuilt in PyTorch.
 
 Input (B, 1, 64, W) -> CNN downsamples height to 1 and width by 4 -> 2-layer BiLSTM
--> per-timestep class logits (T = W/stride, B, C). Stride 4 is B0; stride 2 gives dense
-handwriting twice the CTC frames (B1).
+-> per-timestep class logits (T = W/stride, B, C). Stride 4 is B0; stride 2 (--width-stride 2)
+gives dense handwriting twice the CTC frames.
 """
 
 from __future__ import annotations

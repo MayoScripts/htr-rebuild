@@ -3,7 +3,7 @@
 The deployment target is an ARM CPU at batch 1, so that is the default. The gate for the
 offline tool is p90 total < 200 ms/line.
 
-    # on the Zephyrus: export a seeded sample of val lines (original PNG bytes + text) to one file
+    # on the machine with data/: export a seeded sample of val lines (PNG bytes + text) to one file
     uv run python -m htr.recog.bench --export-sample runs/bench/iam-val-200.npz \
         --manifest data/iam/val.jsonl --n 200
 
