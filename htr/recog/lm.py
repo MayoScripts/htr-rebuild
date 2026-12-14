@@ -31,8 +31,8 @@ from htr.eval.metrics import normalize, score
 
 # Internal single-character sentinels (Unicode private use area) so every
 # context is a plain string and the hot path can slice strings.
-_BOS = ""
-_EOS = ""
+_BOS = "\ue000"
+_EOS = "\ue001"
 _FORMAT = "htr-char-ngram-v1"
 
 

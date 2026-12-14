@@ -1,7 +1,7 @@
 """Guard: every text file read/write must name its encoding.
 
 Windows Python defaults to cp1252, which can't encode Devanagari, so a missing
-encoding= crashes on the Zephyrus while passing on macOS/Linux (UTF-8 default).
+encoding= crashes on Windows while passing on macOS and Linux (UTF-8 default).
 """
 
 import ast

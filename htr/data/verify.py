@@ -50,7 +50,9 @@ def inspect_image(path: str) -> dict:
                 "w": im.width,
                 "h": im.height,
                 "std": float(arr.std()),
-                "hash": hashlib.md5(arr.tobytes() + bytes(str(arr.shape), "ascii")).hexdigest(),
+                "hash": hashlib.blake2b(
+                    arr.tobytes() + bytes(str(arr.shape), "ascii"), digest_size=16
+                ).hexdigest(),
             }
     except Exception as e:  # noqa: BLE001 - report any decode failure
         return {"ok": False, "error": repr(e)}

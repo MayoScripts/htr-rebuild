@@ -1,8 +1,8 @@
 """Train the B0 CRNN-CTC recognizer.
 
-    # quick check on the Mac (MPS), a few minutes
+    # smoke test, a few minutes on Apple silicon (MPS)
     uv run python -m htr.recog.train --data data/iam --name smoke-iam --limit 512 --epochs 3
-    # real run (Zephyrus, CUDA)
+    # full runs (CUDA)
     uv run python -m htr.recog.train --data data/iam --name b0-iam
     uv run python -m htr.recog.train --data data/hindi --name b0-hindi --batch-size 64
 
@@ -260,10 +260,12 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
     start, best, stale = 1, math.inf, 0
 
     if resuming:
-        ck = torch.load(run / "last.pt", map_location=device, weights_only=False)
+        ck = torch.load(run / "last.pt", map_location=device, weights_only=True)
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["opt"])
         sched.load_state_dict(ck["sched"])
+        if ck.get("scaler"):  # empty when the run was saved without CUDA
+            scaler.load_state_dict(ck["scaler"])
         start, best, stale = ck["epoch"] + 1, ck["best"], ck["stale"]
         log(f"resumed from epoch {ck['epoch']} (best val CER {best:.4f})")
         if stale >= args.patience:
@@ -351,6 +353,7 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
                 "model": model.state_dict(),
                 "opt": opt.state_dict(),
                 "sched": sched.state_dict(),
+                "scaler": scaler.state_dict(),
                 "epoch": epoch,
                 "best": best,
                 "stale": stale,

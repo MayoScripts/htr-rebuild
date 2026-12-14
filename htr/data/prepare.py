@@ -78,7 +78,7 @@ def prepare(
 ) -> dict:
     try:
         from datasets import load_dataset
-    except ImportError as e:  # pragma: no cover - exercised on the Mac, not in CI
+    except ImportError as e:  # pragma: no cover - needs network and the data extras
         raise SystemExit("Missing data extras. Run: uv sync --inexact --extra data") from e
 
     cfg = SOURCES[name]

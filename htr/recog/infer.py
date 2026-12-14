@@ -70,7 +70,8 @@ def checkpoint_info(path: Path | str) -> dict:
 
 
 def load_checkpoint(path: Path | str, device: torch.device):
-    ckpt = torch.load(path, map_location=device, weights_only=False)
+    # weights_only: a checkpoint is a pickle, and a full unpickle runs arbitrary code.
+    ckpt = torch.load(path, map_location=device, weights_only=True)
     charset = Charset(ckpt["charset"])
     cfg = ckpt["config"]
     model = CRNN(

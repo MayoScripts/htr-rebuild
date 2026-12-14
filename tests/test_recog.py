@@ -1,4 +1,5 @@
 import json
+import pickle
 
 import pytest
 
@@ -338,6 +339,20 @@ def test_noise_level_gain_does_not_count_as_new_best(tiny_dataset, tmp_path, mon
     assert "early stop" in log
 
 
+class _Payload:
+    def __reduce__(self):
+        return (print, ("unpickled",))
+
+
+def test_checkpoint_loading_refuses_arbitrary_objects(tmp_path, capsys):
+    from htr.recog.infer import load_checkpoint
+
+    torch.save({"model": {}, "charset": ["a"], "config": {}, "x": _Payload()}, tmp_path / "bad.pt")
+    with pytest.raises(pickle.UnpicklingError):
+        load_checkpoint(tmp_path / "bad.pt", torch.device("cpu"))
+    assert "unpickled" not in capsys.readouterr().out
+
+
 def test_resume_of_finished_run_is_a_no_op(tiny_dataset, tmp_path):
     from htr.recog import train
 
@@ -533,6 +548,24 @@ def test_run_records_how_it_was_started(tiny_dataset, tmp_path):
     assert json.loads((run / "config.json").read_text(encoding="utf-8")) == cfg
     assert len((run / "launches.jsonl").read_text(encoding="utf-8").splitlines()) == 2
     assert "epochs 1 -> 2" in (run / "train.log").read_text(encoding="utf-8")
+
+
+def test_run_started_without_cuda_resumes_with_the_grad_scaler_on(
+    tiny_dataset, tmp_path, monkeypatch
+):
+    """Without CUDA the scaler is off and saves an empty state, which a live scaler refuses."""
+    from htr.recog import train
+
+    args = _tiny_args(tiny_dataset, tmp_path / "runs")
+    train.main(args)
+    last = tmp_path / "runs" / "t" / "last.pt"
+    assert torch.load(last, weights_only=True)["scaler"] == {}
+
+    real = torch.amp.GradScaler  # a live scaler on the CPU stands in for CUDA
+    monkeypatch.setattr(torch.amp, "GradScaler", lambda *a, **k: real("cpu", enabled=True))
+    train.main([*args, "--epochs", "2", "--resume"])
+    ck = torch.load(last, weights_only=True)
+    assert ck["epoch"] == 2 and ck["scaler"]["scale"] > 0
 
 
 def test_git_state_without_a_repo(tmp_path):
