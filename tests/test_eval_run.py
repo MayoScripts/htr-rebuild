@@ -1,8 +1,8 @@
 import json
 
 import pytest
+from trivial_baselines import predict
 
-from htr.baselines.trivial import predict
 from htr.data.manifest import Sample, write_manifest
 from htr.eval.run import evaluate, main, timing
 

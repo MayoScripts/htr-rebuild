@@ -1,0 +1,51 @@
+{
+  "label": "crnn-iam-v1-s0-lm",
+  "manifest": "data/iam/test.jsonl",
+  "predictions": "runs/b0r-iam/iam-test-pad32-lm.jsonl",
+  "cer": 0.04415873900409983,
+  "wer": 0.13744167212988315,
+  "exact_match": 0.3886792452830189,
+  "n_samples": 2915,
+  "char_edits": 5547,
+  "ref_chars": 125615,
+  "word_edits": 3564,
+  "ref_words": 25931,
+  "cer_ps": 0.04392263617321281,
+  "wer_ps": 0.1488113346951193,
+  "exact_match_ps": 0.3910806174957118,
+  "missing_predictions": 0,
+  "seconds_per_sample": 0.04601872361014395,
+  "seconds_p50": 0.04348770000069635,
+  "seconds_p90": 0.06394535000035831,
+  "warmup_excluded": 1,
+  "scored_at": {
+    "commit": "0bf10cc",
+    "dirty": false
+  },
+  "prediction_run": {
+    "command": "python -m htr.recog.predict --ckpt runs/b0r-iam/best.pt --manifest data/iam/test.jsonl --out runs/b0r-iam/iam-test-pad32-lm.jsonl --batch-size 1 --pad-multiple 32 --lm runs/lm/iam-char6.json.gz --lm-params runs/b0r-iam/lm-params-pad32.json",
+    "started": "2026-12-14T17:20:03-0500",
+    "commit": "0bf10cc",
+    "dirty": false,
+    "python": "3.12.2",
+    "platform": "Windows AMD64",
+    "device": "cuda",
+    "device_name": "NVIDIA GeForce RTX 3060 Laptop GPU",
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "checkpoint": "runs/b0r-iam/best.pt",
+    "checkpoint_sha256": "f5b36eefddb65ebb",
+    "checkpoint_epoch": 100,
+    "trained_at_commit": null,
+    "manifest": "data/iam/test.jsonl",
+    "batch_size": 1,
+    "pad_multiple": 32,
+    "limit": null,
+    "lm": {
+      "path": "runs/lm/iam-char6.json.gz",
+      "alpha": 0.8,
+      "beta": 2.0,
+      "beam": 16
+    }
+  }
+}

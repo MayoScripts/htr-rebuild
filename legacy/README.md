@@ -1,6 +1,6 @@
 # Legacy (2023): archived, read-only
 
-The handwriting recognizer as it stood at the end of the 2023 final-year project. It's kept for reference and as the **baseline** the rebuild must beat. Don't edit it; new work goes in `htr/`.
+The handwriting recognizer as it stood at the end of the 2023 final-year project. Kept for reference; nothing in `htr/` depends on it.
 
 ## Provenance
 
@@ -27,13 +27,22 @@ Not included in this repo:
 - **Sample and batch-padding images:** `data/testImage1.png` and `data/check_image/a (1..9).png`, IAM-derived and not redistributed here. `main.load_different_image()` needs them, because the model only decodes fixed batches of 10.
 - **Corpus / word lists** for word-beam-search (`data/corpus.txt`).
 
-## Known issues (fixed in the rebuild, not here)
+## Known issues
 
 1. The model graph is rebuilt in the default TF graph on every web request: slow, and likely to fail on the second request in the same process.
 2. Fixed batch size: one real image is padded with 9 filler images before decoding.
 3. Word-beam-search mode can't work: `TFWordBeamSearch.so` is absent and `FilePaths.wordCharList.txt` / `FilePaths.corpus.txt` are attribute errors.
 4. `templates/Error.html` is referenced but doesn't exist, and its render isn't returned, so unsupported files still go through.
 5. Training-time augmentation is dead code: `DataLoader.getNext()` never passes `dataAugmentation` to the preprocessor.
-6. `validate()` computes CER as the mean of per-line `edits / max(len(pred), len(gt))`. That understates the standard `edits / len(gt)` CER (see `results/p0-legacy.md`).
+6. `validate()` computes CER as the mean of per-line `edits / max(len(pred), len(gt))`. That understates the standard `edits / len(gt)` CER (see Numbers below).
 7. `SamplePreprocessor.wer` uses a `uint8` matrix, so it overflows on lines over 255 words.
 8. `mustRestore=False` at inference: if the checkpoint is missing, it silently runs with random weights.
+9. `upload.py` starts Flask with `debug=True`. The Werkzeug debugger allows code execution from the browser, so never run it on a reachable interface.
+10. `src/static/` vendors jQuery 3.2.1 and Bootstrap 3.3.7, both with known XSS advisories (jQuery: CVE-2019-11358, CVE-2020-11022, CVE-2020-11023; Bootstrap: CVE-2018-14040, CVE-2018-14042, CVE-2019-8331). They are kept only as part of the archive.
+
+## Numbers
+
+The upstream 2019 checkpoint `snapshot-24` records 8.65% CER (`model/accuracy.txt`) on its own
+validation cut: the last 5% of the data file, in order, not a writer-independent split. That CER divides each
+line's edits by the longer of prediction and reference, which reads lower than standard CER. It was not
+trained in this project, and its number is not comparable with [`results/`](../results/).

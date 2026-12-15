@@ -170,7 +170,7 @@ def main(out: Path) -> None:
                     "outside_charset": "".join(outside),
                 }
             )
-    with open(out / "prompts.jsonl", "w", encoding="utf-8") as f:
+    with open(out / "prompts.jsonl", "w", encoding="utf-8", newline="\n") as f:
         f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
     n_out = sum(not r["in_charset"] for r in rows)
     print(f"{len(rows)} lines, {n_out} use characters the current model can't output")

@@ -1,8 +1,8 @@
 """Sanity-check predictors that prove the evaluation harness is wired correctly.
 
-    uv run python -m htr.baselines.trivial --kind empty  --manifest data/iam/test.jsonl --out runs/empty/iam-test.jsonl
-    uv run python -m htr.baselines.trivial --kind oracle --manifest data/iam/test.jsonl --out runs/oracle/iam-test.jsonl
-    uv run python -m htr.baselines.trivial --kind mode   --manifest data/iam/test.jsonl \
+    uv run python tests/trivial_baselines.py --kind empty  --manifest data/iam/test.jsonl --out runs/empty/iam-test.jsonl
+    uv run python tests/trivial_baselines.py --kind oracle --manifest data/iam/test.jsonl --out runs/oracle/iam-test.jsonl
+    uv run python tests/trivial_baselines.py --kind mode   --manifest data/iam/test.jsonl \
         --train data/iam/train.jsonl --out runs/mode/iam-test.jsonl
 
 Expected: empty -> CER 100%, oracle -> CER 0%, mode (most frequent training
