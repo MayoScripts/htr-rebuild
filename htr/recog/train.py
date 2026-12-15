@@ -107,6 +107,23 @@ def evaluate(model, loader, charset, device) -> dict:
     return {"cer": s.cer, "wer": s.wer, "exact_match": s.exact_match}
 
 
+def end_process(code: int = 0) -> None:
+    """End this Windows process now, without any cleanup. Call it once every file is closed.
+
+    After training on CUDA, a normal exit aborts with 0xC0000409, so a finished run looks failed.
+    os._exit aborts too: it skips Python's cleanup but not that of the loaded DLLs.
+    TerminateProcess skips both. Loader workers notice that their parent is gone and exit.
+    """
+    import ctypes
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    kernel32.TerminateProcess(kernel32.GetCurrentProcess(), code)
+
+
 def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
     """hard_exit: end the process right after the last log line (Windows command line only)."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
@@ -374,12 +391,7 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
     log(f"best val CER {best * 100:.2f}% -> {run / 'best.pt'}")
 
     if hard_exit and sys.platform == "win32":
-        # Everything is saved and closed. Tearing down loader workers alongside CUDA crashes here
-        # now and then (0xC0000409), which made finished runs look failed. Skip the teardown:
-        # the workers notice that their parent is gone and exit on their own.
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(0)
+        end_process()
     del train_dl, val_dl
     gc.collect()
     if device.type == "cuda":

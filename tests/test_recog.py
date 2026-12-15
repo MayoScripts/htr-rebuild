@@ -1,5 +1,8 @@
 import json
+import os
 import pickle
+import subprocess
+import sys
 
 import pytest
 
@@ -568,6 +571,24 @@ def test_run_started_without_cuda_resumes_with_the_grad_scaler_on(
     assert ck["epoch"] == 2 and ck["scaler"]["scale"] > 0
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32"
+    or not torch.cuda.is_available()
+    or os.environ.get("HTR_CUDA_TESTS") != "1",
+    reason="the crash at process exit needs Windows and a CUDA GPU; uses the GPU: set HTR_CUDA_TESTS=1",
+)
+def test_finished_cuda_run_exits_with_code_0(tiny_dataset, tmp_path):
+    args = _tiny_args(tiny_dataset, tmp_path / "runs", "--device", "cuda", "--workers", "2")
+    cmd = [sys.executable, "-m", "htr.recog.train", *args]
+    r = subprocess.run(cmd, capture_output=True, timeout=600)
+    err = r.stderr.decode("utf-8", "replace")
+    assert r.returncode == 0, f"{r.returncode & 0xFFFFFFFF:#x}\n{err}"
+    run = tmp_path / "runs" / "t"
+    assert "best val CER" in (run / "train.log").read_text(encoding="utf-8")  # last line survives
+    assert b"best val CER" in r.stdout
+    torch.load(run / "best.pt", map_location="cpu", weights_only=True)
+
+
 def test_git_state_without_a_repo(tmp_path):
     from htr.provenance import git_state
 
@@ -576,8 +597,6 @@ def test_git_state_without_a_repo(tmp_path):
 
 def test_git_state_ignores_a_repo_around_the_source(tmp_path):
     """Source unpacked inside another project must not record that project's commit."""
-    import subprocess
-
     from htr.provenance import git_state
 
     git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com"]
