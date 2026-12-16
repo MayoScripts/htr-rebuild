@@ -54,19 +54,30 @@ def load_image(
 ) -> np.ndarray:
     """Grayscale -> (augment if rng given) -> resize to fixed height -> invert (ink ~1, paper ~0)."""
     with Image.open(path) as im:
-        im = im.convert("L")
-        stretch = 1.0
-        if rng is not None:
-            # Shrink before augmenting: filters on full-res scans (Hindi ~290 px tall) cost
-            # ~3.5x more CPU and starved the GPU. 2x target height keeps strokes detailed.
-            aug_h = 2 * height
-            if im.height > aug_h:
-                im = im.resize((max(8, round(im.width * aug_h / im.height)), aug_h), Image.BOX)
-            im = augment(im, rng)
-            stretch = rng.uniform(0.8, 1.2)  # horizontal stretch
-        w = max(8, min(max_width, round(im.width * height / im.height * stretch)))
-        im = im.resize((w, height), Image.BILINEAR)
-        arr = np.asarray(im, dtype=np.float32) / 255.0
+        return prepare_image(im, height, rng, max_width, margin)
+
+
+def prepare_image(
+    im: Image.Image,
+    height: int,
+    rng: random.Random | None = None,
+    max_width: int = 4096,
+    margin: int = 0,
+) -> np.ndarray:
+    """load_image for an image already in memory (a line cut from a page)."""
+    im = im.convert("L")
+    stretch = 1.0
+    if rng is not None:
+        # Shrink before augmenting: filters on full-res scans (Hindi ~290 px tall) cost
+        # ~3.5x more CPU and starved the GPU. 2x target height keeps strokes detailed.
+        aug_h = 2 * height
+        if im.height > aug_h:
+            im = im.resize((max(8, round(im.width * aug_h / im.height)), aug_h), Image.BOX)
+        im = augment(im, rng)
+        stretch = rng.uniform(0.8, 1.2)  # horizontal stretch
+    w = max(8, min(max_width, round(im.width * height / im.height * stretch)))
+    im = im.resize((w, height), Image.BILINEAR)
+    arr = np.asarray(im, dtype=np.float32) / 255.0
     if rng is not None:
         if rng.random() < 0.5:  # contrast / brightness
             arr = (arr - 0.5) * rng.uniform(0.7, 1.2) + 0.5 + rng.uniform(-0.1, 0.1)
