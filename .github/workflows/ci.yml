@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install -e '.[dev,synth]' ruff==0.17.4  # same ruff as uv.lock
+      - run: pip install -e '.[dev,synth,page]' ruff==0.17.4  # same ruff as uv.lock
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest

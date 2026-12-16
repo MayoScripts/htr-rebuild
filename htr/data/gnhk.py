@@ -90,29 +90,67 @@ def group_lines(words: list[Word]) -> list[list[Word]]:
     return sorted(lines, key=lambda ln: (sum(w.cy for w in ln) / len(ln), ln[0].x0))
 
 
-def crop_line(page: Image.Image, line: list[Word]) -> Image.Image:
-    """Cut the line out along its own slant (fit through word centres, clipped to +-15 deg)."""
-    if len(line) > 1:
-        xs, ys = [w.cx for w in line], [w.cy for w in line]
-        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
-        sxx = sum((x - mx) ** 2 for x in xs) or 1.0
-        slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / sxx
-        theta = max(-0.26, min(0.26, math.atan(slope)))
-    else:
-        theta = 0.0
+def line_angle(line: list[Word]) -> float:
+    """The line's slant in radians: a fit through word centres, clipped to +-15 deg."""
+    if len(line) < 2:
+        return 0.0
+    xs, ys = [w.cx for w in line], [w.cy for w in line]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    sxx = sum((x - mx) ** 2 for x in xs) or 1.0
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / sxx
+    return max(-0.26, min(0.26, math.atan(slope)))
+
+
+def _frame(line: list[Word]):
+    """Origin, axes and extent of the line's slanted rectangle, padded as the crop is."""
+    theta = line_angle(line)
     u, v = (math.cos(theta), math.sin(theta)), (-math.sin(theta), math.cos(theta))
     c = (line[0].cx, line[0].cy)
     pts = [p for w in line for p in w.pts]
     s = [(x - c[0]) * u[0] + (y - c[1]) * u[1] for x, y in pts]
     t = [(x - c[0]) * v[0] + (y - c[1]) * v[1] for x, y in pts]
     h = sorted(w.h for w in line)[len(line) // 2]
-    smin, smax = min(s) - 0.3 * h, max(s) + 0.3 * h
-    tmin, tmax = min(t) - 0.15 * h, max(t) + 0.15 * h
+    return c, u, v, (min(s) - 0.3 * h, max(s) + 0.3 * h), (min(t) - 0.15 * h, max(t) + 0.15 * h)
+
+
+def line_quad(line: list[Word]) -> list[tuple[float, float]]:
+    """The four corners of the line's crop on the page, clockwise from top left."""
+    c, u, v, (smin, smax), (tmin, tmax) = _frame(line)
+    return [
+        (c[0] + s * u[0] + t * v[0], c[1] + s * u[1] + t * v[1])
+        for s, t in ((smin, tmin), (smax, tmin), (smax, tmax), (smin, tmax))
+    ]
+
+
+def crop_line(page: Image.Image, line: list[Word]) -> Image.Image:
+    """Cut the line out along its own slant (fit through word centres, clipped to +-15 deg)."""
+    c, u, v, (smin, smax), (tmin, tmax) = _frame(line)
     ox = c[0] + smin * u[0] + tmin * v[0]
     oy = c[1] + smin * u[1] + tmin * v[1]
     size = (max(8, round(smax - smin)), max(8, round(tmax - tmin)))
     data = (u[0], v[0], ox, u[1], v[1], oy)  # output (x, y) -> page ox + x*u + y*v
     return page.transform(size, Image.AFFINE, data, resample=Image.BICUBIC, fillcolor=255)
+
+
+def val_page_names(train_names: list[str], fraction: float = 0.1, seed: int = 0) -> set[str]:
+    """The training pages held out for validation (whole pages, so no page is in both)."""
+    names = sorted(train_names)
+    return set(random.Random(seed).sample(names, round(len(names) * fraction)))
+
+
+def read_pages(raw: Path | str, source: str) -> list[dict]:
+    """The SageMaker manifest of one official split ("train" or "test"), one dict per page."""
+    sub = {"train": ("train_data", "train"), "test": ("test_data", "test")}[source]
+    path = Path(raw) / sub[0] / sub[1] / f"{sub[1]}.manifest"
+    return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def page_words(page: dict) -> list[Word]:
+    return [
+        Word(t["text"], [(float(p["x"]), float(p["y"])) for p in t["polygon"]])
+        for t in page["annotations"]["texts"]
+        if t["text"].strip() and len(t["polygon"]) >= 3
+    ]
 
 
 def convert(
@@ -131,9 +169,7 @@ def convert(
         s: [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
         for s, p in sources.items()
     }
-    rng = random.Random(seed)
-    names = sorted(p["source-ref"] for p in pages["train"])
-    val_names = set(rng.sample(names, round(len(names) * val_pages)))
+    val_names = val_page_names([p["source-ref"] for p in pages["train"]], val_pages, seed)
     samples: dict[str, list[Sample]] = {"train": [], "val": [], "test": []}
     by_source = {}
     for src, plist in pages.items():
@@ -145,11 +181,7 @@ def convert(
         for page in plist:
             name = page["source-ref"]
             split = "val" if name in val_names else src
-            words = [
-                Word(t["text"], [(float(p["x"]), float(p["y"])) for p in t["polygon"]])
-                for t in page["annotations"]["texts"]
-                if t["text"].strip() and len(t["polygon"]) >= 3
-            ]
+            words = page_words(page)
             with Image.open(img_dir / name) as im:
                 # boxes were drawn on the displayed photo: apply its EXIF rotation first
                 im = ImageOps.exif_transpose(im).convert("L")
