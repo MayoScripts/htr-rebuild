@@ -13,7 +13,14 @@ from PIL import Image, ImageOps
 from htr.eval.page import reading_order
 from htr.page.lines import LineParams, find_lines
 from htr.recog.data import PAD_MULTIPLE, prepare_image
-from htr.recog.infer import decode_batch, load_checkpoint, log_probs_batch, pick_device, sync
+from htr.recog.infer import (
+    decode_batch,
+    load_checkpoint,
+    log_probs_batch,
+    pad_tail,
+    pick_device,
+    sync,
+)
 from htr.recog.model import CRNN
 
 
@@ -61,12 +68,12 @@ class PageReader:
         h, margin = self.cfg["height"], self.cfg.get("margin", 0)
         arr = prepare_image(Image.fromarray(crop), h, margin=margin)
         w = arr.shape[1]
-        padded = -(-w // self.pad_multiple) * self.pad_multiple
+        padded = -(-(w + pad_tail(self.cfg)) // self.pad_multiple) * self.pad_multiple
         x = torch.zeros(1, 1, h, padded)
         x[0, 0, :, :w] = torch.from_numpy(arr)
         sync(self.device)
         t = time.perf_counter()
-        logits = self.model(x.to(self.device))
+        logits = self.model(x.to(self.device), torch.tensor([w]))
         sync(self.device)
         t_model = time.perf_counter() - t
         t = time.perf_counter()

@@ -8,7 +8,7 @@ from pathlib import Path
 import torch
 
 from htr.recog.charset import Charset
-from htr.recog.model import CRNN
+from htr.recog.model import CRNN, PACK_TAIL
 
 
 def pick_device(name: str = "auto") -> torch.device:
@@ -69,6 +69,11 @@ def checkpoint_info(path: Path | str) -> dict:
     }
 
 
+def pad_tail(cfg: dict) -> int:
+    """Blank px every line needs after it for this checkpoint (0 unless it packs)."""
+    return PACK_TAIL if cfg.get("pack", False) else 0
+
+
 def load_checkpoint(path: Path | str, device: torch.device):
     # weights_only: a checkpoint is a pickle, and a full unpickle runs arbitrary code.
     ckpt = torch.load(path, map_location=device, weights_only=True)
@@ -81,6 +86,7 @@ def load_checkpoint(path: Path | str, device: torch.device):
         pool=cfg.get("pool", "avg"),  # older checkpoints (B0) predate these options
         ctc_shortcut=cfg.get("ctc_shortcut", False),
         width_stride=cfg.get("width_stride", 4),
+        pack=cfg.get("pack", False),  # recipe v2; v1 checkpoints read padding
     ).to(device)
     model.load_state_dict(ckpt["model"])
     model.eval()

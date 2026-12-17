@@ -29,6 +29,7 @@ from htr.recog.infer import (
     decode_batch,
     load_checkpoint,
     log_probs_batch,
+    pad_tail,
     pick_device,
 )
 from htr.recog.lm import CharNGramLM, tune
@@ -50,12 +51,12 @@ def collect(
     dl = DataLoader(
         ds,
         batch_sampler=WidthBucketSampler(ds.widths, batch_size, shuffle=False),
-        collate_fn=partial(collate, pad_multiple=pad_multiple),
+        collate_fn=partial(collate, pad_multiple=pad_multiple, min_tail=pad_tail(cfg)),
         num_workers=0,
     )
     lps, refs, greedy = [], [], []
     for x, widths, _, _, ids in dl:
-        logits = model(x.to(device))
+        logits = model(x.to(device), widths)
         lengths = CRNN.output_lengths(widths, model.width_stride)
         lps += log_probs_batch(logits, lengths)
         greedy += decode_batch(logits, lengths, charset)[0]

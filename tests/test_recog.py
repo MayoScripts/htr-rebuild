@@ -695,3 +695,44 @@ def test_checkpoint_info_never_unpickles_code(tmp_path):
     torch.save({"epoch": 1, "x": tmp_path}, tmp_path / "odd.pt")  # a Path is not a plain type
     with pytest.raises(pickle.UnpicklingError):
         checkpoint_info(tmp_path / "odd.pt")
+
+
+@pytest.mark.parametrize("pack", [True, False])
+def test_packed_model_output_does_not_depend_on_the_batch(tiny_dataset, pack):
+    """Recipe v2: with packing (and the blank tail it needs), a line reads the same alone or in a
+    batch of wider lines. Without packing the BiLSTM reads the padding and outputs change."""
+    from htr.recog.model import PACK_TAIL
+
+    torch.manual_seed(0)
+    cs = Charset.from_texts(["cab", "bad", "dab", "add"])
+    ds = LineDataset(tiny_dataset / "train.jsonl", cs, height=32)
+    items = [ds[i] for i in range(8)]
+    model = CRNN(len(cs), height=32, hidden=16, pack=pack).eval()
+    tail = PACK_TAIL if pack else 0
+    with torch.no_grad():
+        xb, wb, *_ = collate(items, 32, tail)
+        xb = torch.cat([xb, torch.zeros(*xb.shape[:3], 96)], 3)  # a much wider batch
+        batched = model(xb, wb)
+        worst = 0.0
+        for k, it in enumerate(items):
+            x1, w1, *_ = collate([it], 32, tail)
+            t = int(CRNN.output_lengths(w1)[0])
+            worst = max(worst, float((model(x1, w1)[:t, 0] - batched[:t, k]).abs().max()))
+    if pack:
+        assert worst < 1e-4
+    else:
+        assert worst > 1e-3  # the check above has teeth
+
+
+def test_recipe_v2_flags_reach_the_checkpoint(tiny_dataset, tmp_path):
+    from htr.recog import train
+
+    runs = tmp_path / "runs"
+    train.main(_tiny_args(tiny_dataset, runs, "--pack", "--sched-threshold", "0.005"))
+    ck = torch.load(runs / "t" / "best.pt", map_location="cpu", weights_only=True)
+    assert ck["config"]["pack"] is True and ck["config"]["sched_threshold"] == 0.005
+    from htr.recog.infer import load_checkpoint, pad_tail
+    from htr.recog.model import PACK_TAIL
+
+    model, _, cfg = load_checkpoint(runs / "t" / "best.pt", torch.device("cpu"))
+    assert model.pack and pad_tail(cfg) == PACK_TAIL

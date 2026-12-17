@@ -5,6 +5,11 @@
     # full runs (CUDA)
     uv run python -m htr.recog.train --data data/iam --name b0-iam
     uv run python -m htr.recog.train --data data/hindi --name b0-hindi --batch-size 64
+    # recipe v2: the BiLSTM never reads padding (outputs no longer depend on the batch, so
+    # val during training scores as the reporting protocol does); the LR scheduler counts
+    # progress as early stopping does; up to 150 epochs
+    uv run python -m htr.recog.train --data data/mix-iam-gnhk --name crnn-iam-gnhk-v2 \
+        --pack --sched-threshold 0.005 --epochs 150
 
 Writes runs/<name>/: best.pt (last epoch to improve val CER by at least --min-delta),
 last.pt (for --resume), charset.json,
@@ -39,7 +44,7 @@ from htr.provenance import describe, provenance
 from htr.recog.charset import Charset
 from htr.recog.data import PAD_MULTIPLE, LineDataset, WidthBucketSampler, collate
 from htr.recog.infer import decode_batch, pick_device, sync
-from htr.recog.model import CRNN
+from htr.recog.model import CRNN, PACK_TAIL
 
 
 def make_logger(path: Path):
@@ -99,7 +104,7 @@ def evaluate(model, loader, charset, device) -> dict:
     model.eval()
     refs, hyps = [], []
     for x, widths, _, _, ids in loader:
-        logits = model(x.to(device))
+        logits = model(x.to(device), widths)
         texts, _ = decode_batch(logits, CRNN.output_lengths(widths, model.width_stride), charset)
         hyps += texts
         refs += [loader.dataset.text_by_id[i] for i in ids]
@@ -186,6 +191,19 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
     )
     p.add_argument("--ctc-shortcut", action="store_true", help="auxiliary CTC head on CNN features")
     p.add_argument(
+        "--pack",
+        action="store_true",
+        help="recipe v2: the BiLSTM reads each line only to its true length (no padding), so "
+        "outputs no longer depend on the batch; val then scores as the reporting protocol does",
+    )
+    p.add_argument(
+        "--sched-threshold",
+        type=float,
+        default=1e-4,
+        help="relative val-CER gain the LR scheduler counts as progress (v1: 1e-4, torch's "
+        "default; recipe v2: 0.005, the same as --min-delta)",
+    )
+    p.add_argument(
         "--shortcut-weight", type=float, default=0.1, help="weight of the shortcut CTC loss"
     )
     args = p.parse_args(argv)
@@ -241,6 +259,7 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
     val_ds = LineDataset(
         data / "val.jsonl", charset, args.height, limit=args.limit, margin=args.margin
     )
+    tail = PACK_TAIL if args.pack else 0  # blank px after each line, see model.CRNN
     loader_kw = {
         "num_workers": args.workers,
         "pin_memory": device.type == "cuda",
@@ -251,13 +270,13 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         batch_sampler=WidthBucketSampler(
             train_ds.widths, args.batch_size, True, args.seed, epoch_size=args.epoch_samples
         ),
-        collate_fn=partial(collate, pad_multiple=PAD_MULTIPLE),
+        collate_fn=partial(collate, pad_multiple=PAD_MULTIPLE, min_tail=tail),
         **loader_kw,
     )
     val_dl = DataLoader(
         val_ds,
         batch_sampler=WidthBucketSampler(val_ds.widths, args.batch_size * 2, False),
-        collate_fn=collate,
+        collate_fn=partial(collate, min_tail=tail),
         **loader_kw,
     )
 
@@ -268,9 +287,12 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         pool=args.pool,
         ctc_shortcut=args.ctc_shortcut,
         width_stride=args.width_stride,
+        pack=args.pack,
     ).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="min", factor=0.5, patience=5)
+    sched = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        opt, mode="min", factor=0.5, patience=5, threshold=args.sched_threshold
+    )
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     loss_fn = ctc_loss_fn(device)
@@ -310,7 +332,7 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
             data_wait += time.perf_counter() - t_fetch  # time the loop sat waiting for a batch
             x = x.to(device, non_blocking=True)
             with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_amp):
-                logits, aux = model(x, return_shortcut=True)
+                logits, aux = model(x, widths, return_shortcut=True)
             out_lens = CRNN.output_lengths(widths, model.width_stride)
             infeasible += int((out_lens < ctc_min_frames(targets, tlens)).sum())
             loss = loss_fn(logits, out_lens, targets, tlens)

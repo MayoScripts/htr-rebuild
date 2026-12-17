@@ -137,17 +137,18 @@ class LineDataset(Dataset):
         )
 
 
-def collate(batch, pad_multiple: int = 1):
+def collate(batch, pad_multiple: int = 1, min_tail: int = 0):
     """Pad images to the widest in the batch (paper = 0 after inversion).
 
     Training rounds the width up to a multiple of PAD_MULTIPLE so cuDNN sees fewer distinct
     shapes. The BiLSTM reads that blank tail, so a model trained this way expects one: predict,
-    lm_tune and bench pad the same way. This is a stopgap; the fix is packing sequences with
-    their true lengths in training. The returned widths are always the true ones.
+    lm_tune and bench pad the same way. A model trained with --pack reads only its true length
+    and needs min_tail blank px after the widest line (model.PACK_TAIL), so that every line in
+    the batch has at least that much. The returned widths are always the true ones.
     """
     imgs, labels, ids = zip(*batch, strict=True)
     h = imgs[0].shape[0]
-    w = max(im.shape[1] for im in imgs)
+    w = max(im.shape[1] for im in imgs) + min_tail
     w = -(-w // pad_multiple) * pad_multiple
     x = torch.zeros(len(imgs), 1, h, w)
     for k, im in enumerate(imgs):

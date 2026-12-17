@@ -32,7 +32,7 @@ import torch
 from htr.data.manifest import read_manifest
 from htr.recog.charset import Charset
 from htr.recog.data import PAD_MULTIPLE, collate, load_image
-from htr.recog.infer import decode_batch, load_checkpoint, pick_device, sync
+from htr.recog.infer import decode_batch, load_checkpoint, pad_tail, pick_device, sync
 from htr.recog.model import CRNN
 
 GATE_MS = 200.0
@@ -116,11 +116,11 @@ def bench(
         t0 = time.perf_counter()
         arr = load_image(io.BytesIO(blob), height, margin=margin)
         item = (torch.from_numpy(arr), torch.empty(0, dtype=torch.long), "")
-        x, widths, *_ = collate([item], pad_multiple)  # same padding as htr.recog.predict
+        x, widths, *_ = collate([item], pad_multiple, pad_tail(cfg))  # as htr.recog.predict
         x = x.to(device)
         sync(device)
         t1 = time.perf_counter()
-        logits = model(x)
+        logits = model(x, widths)
         sync(device)
         t2 = time.perf_counter()
         lengths = CRNN.output_lengths(widths, model.width_stride)
