@@ -308,8 +308,9 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         start, best, stale = ck["epoch"] + 1, ck["best"], ck["stale"]
         log(f"resumed from epoch {ck['epoch']} (best val CER {best:.4f})")
         if stale >= args.patience:
+            # no return here: the end of main exits cleanly on Windows after CUDA
             log(f"run already early-stopped (no improvement for {stale} epochs); nothing to do")
-            return
+            start = args.epochs + 1
         # fresh randomness for the remaining epochs, instead of replaying epoch 1's order
         random.seed(args.seed + start)
         np.random.seed(args.seed + start)
