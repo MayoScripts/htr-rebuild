@@ -300,19 +300,31 @@ def tune(
     alphas=(0.3, 0.5, 0.8, 1.0, 1.3, 1.6),
     betas=(0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0),
     beam_width: int = 16,
+    groups: list[str] | None = None,
 ) -> dict:
-    """Grid-search (alpha, beta) by corpus CER; returns {"alpha", "beta", "cer", "grid"}."""
-    if len(lp_list) != len(refs):
-        raise ValueError("lp_list and refs differ in length")
+    """Grid-search (alpha, beta) by corpus CER; returns {"alpha", "beta", "cer", "grid"}.
+    groups: a set name per line (tuning on several val sets at once): each grid point then also
+    reports every set's CER, under "by_group"."""
+    if len(lp_list) != len(refs) or (groups is not None and len(groups) != len(refs)):
+        raise ValueError("lp_list, refs and groups differ in length")
     best: dict = {}
     grid = []
     for a in alphas:
         for b in betas:
             hyps = [ctc_beam_search(lp, chars, lm, a, b, beam_width)[0] for lp in lp_list]
             c = score(refs, hyps).cer
-            grid.append({"alpha": a, "beta": b, "cer": c})
+            point = {"alpha": a, "beta": b, "cer": c}
+            if groups is not None:
+                point["by_group"] = {
+                    g: score(
+                        [r for r, k in zip(refs, groups, strict=True) if k == g],
+                        [h for h, k in zip(hyps, groups, strict=True) if k == g],
+                    ).cer
+                    for g in dict.fromkeys(groups)
+                }
+            grid.append(point)
             if not best or c < best["cer"]:
-                best = {"alpha": a, "beta": b, "cer": c}
+                best = dict(point)
     return {**best, "grid": grid}
 
 

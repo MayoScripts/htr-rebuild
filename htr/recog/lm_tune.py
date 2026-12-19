@@ -67,7 +67,13 @@ def collect(
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--ckpt", required=True)
-    p.add_argument("--manifest", required=True, help="validation manifest (never test)")
+    p.add_argument(
+        "--manifest",
+        required=True,
+        action="append",
+        help="validation manifest (never test); repeat it to tune on several sets at once: "
+        "the pooled CER decides, and each set's CER is reported",
+    )
     p.add_argument("--lm", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--beam", type=int, default=16)
@@ -81,20 +87,39 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--device", default="auto")
     p.add_argument("--limit", type=int, default=None)
     args = p.parse_args(argv)
-    if any(s.split == "test" for s in read_manifest(args.manifest)):
-        p.error(f"{args.manifest} holds test samples: tune on val")
+    for m in args.manifest:
+        if any(s.split == "test" for s in read_manifest(m)):
+            p.error(f"{m} holds test samples: tune on val")
 
-    lps, refs, greedy, charset = collect(
-        args.ckpt, args.manifest, args.device, args.limit, args.pad_multiple, args.batch_size
-    )
-    best = tune(lps, refs, charset.chars, CharNGramLM.load(args.lm), beam_width=args.beam)
+    lps, refs, greedy, groups = [], [], [], []
+    for m in args.manifest:
+        lp_m, refs_m, greedy_m, charset = collect(
+            args.ckpt, m, args.device, args.limit, args.pad_multiple, args.batch_size
+        )
+        lps += lp_m
+        refs += refs_m
+        greedy += greedy_m
+        groups += [m] * len(refs_m)
+    several = len(args.manifest) > 1
+    best = tune(
+        lps, refs, charset.chars, CharNGramLM.load(args.lm), beam_width=args.beam,
+        groups=groups if several else None,
+    )  # fmt: skip
     best["greedy_cer"] = score(refs, greedy).cer
+    if several:
+        best["greedy_by_group"] = {
+            m: score(
+                [r for r, g in zip(refs, groups, strict=True) if g == m],
+                [h for h, g in zip(greedy, groups, strict=True) if g == m],
+            ).cer
+            for m in args.manifest
+        }
     best["run"] = {
         **provenance(
             "htr.recog.lm_tune", sys.argv[1:] if argv is None else argv, pick_device(args.device)
         ),
         **checkpoint_info(args.ckpt),
-        "manifest": args.manifest,
+        "manifest": args.manifest if several else args.manifest[0],
         "batch_size": args.batch_size,
         "pad_multiple": args.pad_multiple,
         "lm": args.lm,

@@ -90,3 +90,13 @@ def test_tune_returns_best(lm):
     res = tune([lp, lp], ["the", "the"], CHARS, lm, alphas=(0.0, 1.0), betas=(0.0,), beam_width=4)
     assert {"alpha", "beta", "cer"} <= res.keys()
     assert res["alpha"] == 1.0 and res["cer"] == 0.0
+
+
+def test_tune_reports_each_group(lm):
+    good = _matrix([{"t": 0.9}, {"-": 0.9}, {"h": 0.9}, {"-": 0.9}, {"e": 0.9}], CHARS)
+    bad = _matrix([{"t": 0.9}, {"-": 0.9}, {"b": 0.9}, {"-": 0.9}, {"e": 0.9}], CHARS)
+    res = tune(
+        [good, bad], ["the", "the"], CHARS, lm, alphas=(0.0,), betas=(0.0,), groups=["a", "b"]
+    )
+    assert res["by_group"] == {"a": 0.0, "b": pytest.approx(1 / 3)}
+    assert res["cer"] == pytest.approx(1 / 6)
