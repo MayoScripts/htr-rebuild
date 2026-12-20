@@ -125,3 +125,97 @@ def test_reader_and_cli_end_to_end(tmp_path):
     score = json.loads((tmp_path / "pred-score.json").read_text(encoding="utf-8"))
     assert score["clean"]["n_pages"] == 1 and score["clean"]["line_recall_0.5"] == 1.0
     assert score["prediction_run"]["batch_size"] == 1
+
+
+def _slanted_words(img, deg, widths, thick=30, gap=40, start=(150, 1050), ink=30, dots=True):
+    """Draw "words" (filled bars thick px across) on a line climbing at deg, each with a small
+    square dot above its left end (on the side the text's top is), into img (modified)."""
+    a = np.radians(deg)
+    u, v = np.array([np.cos(a), -np.sin(a)]), np.array([np.sin(a), np.cos(a)])  # image y is down
+    pos = np.array(start, float)
+    for w in widths:
+        quad = [pos - v * thick / 2, pos + u * w - v * thick / 2, pos + u * w + v * thick / 2]
+        quad.append(pos + v * thick / 2)
+        cv2.fillPoly(img, [np.round(quad).astype(np.int32)], ink)
+        if dots:
+            d = pos + u * 8 - v * (thick / 2 + 14)
+            cv2.rectangle(img, tuple((d - 5).astype(int)), tuple((d + 5).astype(int)), ink, -1)
+        pos = pos + u * (w + gap)
+    return img
+
+
+def _frame_of(img, **kw):
+    from htr.page.lines import _line_frame
+
+    n, labels, stats, cents = cv2.connectedComponentsWithStats((img < 128).astype(np.uint8))
+    is_core = stats[:, cv2.CC_STAT_AREA] > 200
+    return _line_frame(list(range(1, n)), labels, stats, cents, is_core, 30.0, LineParams(**kw))
+
+
+@pytest.mark.parametrize("deg", [4.0, -6.0])
+def test_line_frame_follows_the_slope_and_not_the_word_length(deg):
+    heights = []
+    for w in (40, 160):
+        img = _slanted_words(np.full((900, 1600), 235, np.uint8), deg, [w] * 5, start=(100, 450))
+        o, u, v, (s0, s1), (t0, t1) = _frame_of(img)
+        # image y runs down, so a line climbing at deg has u at -deg
+        assert np.degrees(np.arctan2(u[1], u[0])) == pytest.approx(-deg, abs=0.5)
+        assert abs(u @ v) < 1e-9 and s1 - s0 > 5 * w
+        heights.append(t1 - t0)
+    # bars 30 across + dots 24 above + padding 2 x 0.25 x 30: the same for short and long words
+    # (projecting bounding boxes instead of ink would add ~2 x 160 x sin(deg))
+    assert heights[0] == pytest.approx(heights[1], abs=3) and 60 < heights[0] < 80
+    _, u, *_ = _frame_of(img, line_slant=False)
+    assert u.tolist() == [1.0, 0.0]
+
+
+def test_a_word_or_two_gets_no_slant_of_its_own():
+    img = _slanted_words(np.full((600, 900), 235, np.uint8), 12.0, [60, 60], start=(100, 300))
+    _, u, *_ = _frame_of(img)  # 2 core components: an ascender next to a descender looks like this
+    assert u.tolist() == [1.0, 0.0]
+
+
+def _fifth_line(deg):
+    """_page() plus a fifth line of text below the others, rotated by deg about its middle."""
+    page = _page()
+    line = np.full_like(page, 235)
+    cv2.putText(line, "jumps over a lazy dog", (120, 1150), cv2.FONT_HERSHEY_SIMPLEX, 2.0, 30, 6)
+    rot = cv2.getRotationMatrix2D((520, 1130), deg, 1.0)
+    return np.minimum(page, cv2.warpAffine(line, rot, page.shape[::-1], borderValue=235))
+
+
+def _fifth(page):
+    found = find_lines(page)
+    assert abs(found.angle) <= 0.5  # the page itself stays level
+    (ln,) = [ln for ln in found.lines if (ln.box[1] + ln.box[3]) / 2 > 950]
+    return ln
+
+
+def _tilt(crop):
+    """Mean ink row in the left quarter minus that in the right quarter, px."""
+    rows, cols = np.nonzero(crop < 128)
+    q = (cols.max() - cols.min()) / 4
+    return rows[cols < cols.min() + q].mean() - rows[cols > cols.max() - q].mean()
+
+
+def test_slanted_line_on_a_level_page_is_cut_level_and_upright():
+    # 2 deg: steeper lines are split where neighbouring strips' centrelines don't link
+    slanted = _fifth(_fifth_line(2.0)).crop
+    # reference: the same line drawn level, sliced straight from the page around its box (the
+    # box doesn't go through the crop mapping under test)
+    flat = _fifth_line(0.0)
+    x0, y0, x1, y1 = np.round(_fifth(flat).box).astype(int)
+    level = flat[y0 - 10 : y1 + 10, x0 - 15 : x1 + 15]
+    assert slanted.shape[1] > 5 * slanted.shape[0]
+    assert (slanted < 128).sum() == pytest.approx((level < 128).sum(), rel=0.1)  # all its ink
+    # level: the same left-right offset as the level line (cut along the page: ~13 px more)
+    assert abs(_tilt(slanted) - _tilt(level)) < 3
+    # upright, not mirrored: it matches the level line better as is than flipped
+    ref = cv2.resize(level, slanted.shape[::-1]).astype(np.float32)
+
+    def ncc(a):
+        a = a.astype(np.float32)
+        return float(((a - a.mean()) * (ref - ref.mean())).sum() / (a.std() * ref.std() * a.size))
+
+    assert ncc(slanted) > 0.8, ncc(slanted)
+    assert ncc(slanted) > ncc(slanted[::-1]) + 0.15 and ncc(slanted) > ncc(slanted[:, ::-1]) + 0.15

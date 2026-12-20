@@ -14,8 +14,9 @@ No learned parts. Every step can be switched off or retuned through LineParams, 
              lines are followed piecewise; components too tall for text (words joined to a frame)
              are cut along the midlines between centrelines; each component goes to the nearest
              centreline; a line is split where its ink has a wide gap (a form's "Date ... Time").
-    crop     each line is cut from the full-resolution photo along the deskewed frame, with
-             padding; ink of other lines that reaches into the crop is painted over.
+    crop     each line is cut from the full-resolution photo along its own slant (lines of a
+             few words: along the deskewed frame), with padding; ink of other lines that reaches
+             into the crop is painted over.
 
 Defaults were chosen on GNHK's validation pages, by page CER of the whole reader. The sheet finder
 trades: on val it drops 80 of 3,188 words on pages in partial shadow,
@@ -52,7 +53,7 @@ class LineParams:
     deskew_range: float = 10.0  # degrees either way
     min_comp_h: float = 0.35  # components shorter than this x median height are marks
     max_comp_h: float = 4.0  # taller ones are drawings or frames: not used for banding
-    strips: int = 4
+    strips: int = 2
     smooth: float = 0.3  # profile smoothing sigma, x median height
     peak_rel: float = 0.15  # peak must reach this fraction of the strip's highest peak
     min_sep: float = 0.7  # min distance between line centres, x median height
@@ -60,8 +61,13 @@ class LineParams:
     assign_dist: float = 1.0  # max distance of a component to its centreline, x median height
     split_gap: float = 2.5  # split a line at horizontal gaps wider than this x median height
     min_line_ink: float = 1.0  # drop lines narrower than this x median height
-    pad_y: float = 0.25  # crop padding above and below, x line ink height
-    pad_x: float = 0.4  # crop padding left and right, x median height
+    line_slant: bool = True  # cut each line along its own slant (see _line_frame)
+    slant_min_comps: int = 3  # a line needs this many core components to get its own slant
+    slant_min_span: float = 6.0  # ... spread over this many x their median height
+    # crop padding; units depend on line_slant (see _line_frame): with it, x the line's ink height;
+    # without it, pad_y x the line's ink height and pad_x x the page's text height
+    pad_y: float = 0.25
+    pad_x: float = 0.4
     mask_others: bool = True  # paint over other lines' ink inside a crop
     normalize_crop: bool = False  # divide each crop by its paper tone (val: no gain)
 
@@ -243,6 +249,51 @@ def _y_at(chain: list[tuple[float, float]], x: float) -> float:
     return float(np.interp(x, xs, ys))
 
 
+def _ink(labels: np.ndarray, stats: np.ndarray, i: int) -> np.ndarray:
+    """Pixel coordinates (x, y) of component i: the top-left corner of each of its pixels."""
+    x, y, w, h = stats[i, :4]
+    ys, xs = np.nonzero(labels[y : y + h, x : x + w] == i)
+    return np.column_stack([xs + x, ys + y]).astype(np.float64)
+
+
+def _line_frame(g, labels, stats, cents, is_core, med_h: float, p: LineParams):
+    """Where to cut one line, on the deskewed page: origin, unit axes u (along the line) and v
+    (across it), and the extents along each, padded.
+
+    line_slant: u follows the line's own slant, an ink-weighted fit through its core components'
+    centres, clipped to +-15 deg, as GNHK's training crops follow each line. Only lines long enough
+    to measure one get a slant (at least slant_min_comps core components spanning slant_min_span
+    x their median height): over a word or two the fit follows letter shapes (an ascender next to
+    a descender), not the line. Extents are those of the line's ink pixels projected on u and v,
+    so a long word on a slanted line doesn't make the crop taller; padding is in units of the
+    line's median ink height across v.
+    Otherwise u is horizontal and the padding follows the page's text height (x) and the line's
+    ink height (y). Both extents cover every component of the line, small marks included."""
+    core = [i for i in g if is_core[i]]
+    w = stats[core, cv2.CC_STAT_AREA].astype(np.float64)
+    c = cents[core]
+    o = (c * w[:, None]).sum(0) / w.sum()
+    theta = 0.0
+    if p.line_slant and len(core) >= p.slant_min_comps:
+        h_box = float(np.median(stats[core, cv2.CC_STAT_HEIGHT]))
+        dx, dy = c[:, 0] - o[0], c[:, 1] - o[1]
+        sxx = (w * dx * dx).sum()
+        if np.ptp(c[:, 0]) >= p.slant_min_span * h_box and sxx > 0:
+            theta = float(np.clip(np.arctan((w * dx * dy).sum() / sxx), -0.26, 0.26))
+    u = np.array([np.cos(theta), np.sin(theta)])
+    v = np.array([-np.sin(theta), np.cos(theta)])
+    ink = {i: _ink(labels, stats, i) - o for i in g}
+    s = np.concatenate([q @ u for q in ink.values()])
+    t = np.concatenate([q @ v for q in ink.values()])
+    s0, s1, t0, t1 = s.min(), s.max() + 1, t.min(), t.max() + 1  # exact boxes when theta = 0
+    if p.line_slant:
+        h = float(np.median([np.ptp(ink[i] @ v) + 1 for i in core]))
+        px, py = p.pad_x * h, p.pad_y * h
+    else:
+        px, py = p.pad_x * med_h, p.pad_y * (t1 - t0)
+    return o, u, v, (s0 - px, s1 + px), (t0 - py, t1 + py)
+
+
 def find_lines(
     gray: np.ndarray, p: LineParams | None = None, keep_debug: bool = False
 ) -> PageLines:
@@ -361,9 +412,8 @@ def find_lines(
     inv = cv2.invertAffineTransform(rot)  # deskewed -> work
     lines = []
     for k, (g, (x0, y0, x1, y1)) in enumerate(found, start=1):
-        lh = y1 - y0
-        bx0, bx1 = x0 - p.pad_x * med_h, x1 + p.pad_x * med_h
-        by0, by1 = y0 - p.pad_y * lh, y1 + p.pad_y * lh
+        # the crop's frame on the deskewed page: origin o, axes u (along the line) and v, extents
+        o, u, v, (s0, s1), (t0, t1) = _line_frame(g, labels, stats, cents, is_core, med_h, p)
         # the box: the line's own components, mapped back to the page
         corners = np.array(
             [
@@ -376,17 +426,18 @@ def find_lines(
         )
         page_pts = (corners @ inv[:, :2].T + inv[:, 2]) / f
         box = [*page_pts.min(0).tolist(), *page_pts.max(0).tolist()]
-        # the crop, at page resolution: output (u, v) -> deskewed (bx0 + u*f, by0 + v*f)
+        # the crop, at page resolution: output (a, b) -> deskewed o + (s0 + a*f) u + (t0 + b*f) v
         # -> work (through inv) -> page (/ f)
-        to_desk = np.array([[f, 0, bx0], [0, f, by0]])
+        corner = o + s0 * u + t0 * v
+        to_desk = np.array([[u[0] * f, v[0] * f, corner[0]], [u[1] * f, v[1] * f, corner[1]]])
         to_page = (
             np.hstack(
                 [inv[:, :2] @ to_desk[:, :2], (inv[:, :2] @ to_desk[:, 2] + inv[:, 2])[:, None]]
             )
             / f
         )
-        out_w = max(8, round((bx1 - bx0) / f))
-        out_h = max(8, round((by1 - by0) / f))
+        out_w = max(8, round((s1 - s0) / f))
+        out_h = max(8, round((t1 - t0) / f))
         crop = cv2.warpAffine(
             gray, to_page, (out_w, out_h),
             flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE,
