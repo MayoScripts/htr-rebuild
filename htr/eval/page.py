@@ -2,6 +2,10 @@
 
     # ground truth for GNHK's validation pages (whole training pages held out, see htr.data.gnhk)
     python -m htr.eval.page gt --raw data/raw/gnhk --split val --out data/gnhk/pages/val.jsonl
+    # the same pages with the regions GNHK leaves untranscribed painted over: use this one to compare
+    # systems (every system reads the same photos, so none is charged for reading what has no label)
+    python -m htr.eval.page gt --raw data/raw/gnhk --split val --blank \\
+        --line-index data/raw/gnhk/line-index-train.jsonl --out data/gnhk/pages/val-v2.jsonl
     # score a system's page predictions against it
     python -m htr.eval.page score --pages data/gnhk/pages/val.jsonl \\
         --predictions runs/page/val.jsonl --label "lines v0 + crnn-iam-gnhk-v1" --out runs/page/val-score.json
@@ -9,12 +13,18 @@
 Ground truth, per page: the lines in reading order (bands top to bottom, left to right within a band;
 see reading_order), each with its text, box and slanted quad, and the page text = the lines joined by newlines. GNHK's markers
 for maths, scribbles and illegible words (%math% %SC% %NA%) are dropped from the text; a page that
-held any is "flagged" and scored as its own group, since its ink has no label.
+held any is "flagged" and scored as its own group, since its ink has no label: a system that reads
+`y = B0 + B1X1` correctly pays for every character. With --blank those regions are painted in the
+paper's tone, in copies of the photos next to the manifest; clean pages keep pointing at the originals.
 
-GNHK gives no lines and no reading order: both are rebuilt from word boxes (htr.data.gnhk), so the
+The Kaggle copy of GNHK has no lines and no reading order: both are rebuilt from word boxes (htr.data.gnhk), so the
 order is a convention (a two-column list reads row by row) and some rebuilt lines are wrong (words
 chained across lines on curved pages). Page CER is fair when the system orders its lines by the same
 rule (reading_order); bag of words ignores order; line precision/recall is a diagnostic.
+
+With --line-index the lines are GNHK's own (htr.data.gnhk), and a page has two accepted reading orders:
+rows (the rule above) and the annotators' own, which finishes a column before starting the next.
+A page is scored against whichever the system is closer to, so neither habit is punished.
 
 Metrics, per page and over all pages (totals, not means of pages):
     page CER     character edits / reference characters, in reading order, after NFC, the
@@ -121,15 +131,57 @@ def reading_order(
     return [i for b in bands for i in sorted(b, key=lambda k: boxes[k][0])]
 
 
-def gnhk_pages(raw: Path | str, split: str, manifest_dir: Path | str) -> list[Page]:
-    """GNHK pages of one split ("train", "val" or "test") with lines rebuilt from word geometry."""
+def blank_regions(
+    image: np.ndarray, regions: list, keep: list | None = None, margin: int = 20
+) -> np.ndarray:
+    """A copy of the photo (H, W) or (H, W, 3) with each region painted in the paper tone around it.
+
+    regions and keep are polygons in pixels. The convex hull is painted, so the corner order does
+    not matter (GNHK stores quads as a Z, which filled as they are would leave half the ink).
+    Pixels inside a ``keep`` polygon (transcribed words) are never painted.
+    """
+    import cv2
+
+    def hull(polygon) -> np.ndarray:
+        return cv2.convexHull(np.float32(polygon)).round().astype(np.int32)
+
+    height, width = image.shape[:2]
+    protected = np.zeros((height, width), np.uint8)
+    for polygon in keep or []:
+        cv2.fillConvexPoly(protected, hull(polygon), 1)
+    out = image.copy()
+    for polygon in regions:
+        h = hull(polygon)
+        x0, y0 = np.maximum(h.min(axis=(0, 1)) - margin, 0)
+        x1, y1 = h.max(axis=(0, 1)) + margin
+        around = image[y0:y1, x0:x1]
+        if around.size == 0:
+            continue
+        paint = np.zeros((height, width), np.uint8)
+        cv2.fillConvexPoly(paint, h, 1)
+        out[(paint == 1) & (protected == 0)] = np.percentile(around, 85, axis=(0, 1))
+    return out
+
+
+def gnhk_pages(
+    raw: Path | str,
+    split: str,
+    manifest_dir: Path | str,
+    blank_dir: Path | str | None = None,
+    line_index: Path | str | None = None,
+) -> list[Page]:
+    """GNHK pages of one split ("train", "val" or "test") with lines rebuilt from word geometry.
+    blank_dir: write flagged pages there with their untranscribed regions painted over.
+    line_index: use GNHK's own lines, and keep its reading order as a second accepted text."""
     from PIL import Image, ImageOps
 
     from htr.data.gnhk import (
         group_lines,
         line_angle,
         line_quad,
+        official_lines,
         page_words,
+        read_line_index,
         read_pages,
         val_page_names,
     )
@@ -140,11 +192,12 @@ def gnhk_pages(raw: Path | str, split: str, manifest_dir: Path | str) -> list[Pa
         val = val_page_names([p["source-ref"] for p in pages])
         pages = [p for p in pages if (p["source-ref"] in val) == (split == "val")]
     sub = Path(raw) / ("test_data/test" if source == "test" else "train_data/train")
+    index = read_line_index(line_index) if line_index else None
     out = []
     for p in pages:
         name = p["source-ref"]
         words = page_words(p)
-        lines = group_lines(words)
+        lines = official_lines(words, index[Path(name).stem]) if index else group_lines(words)
         boxes = [
             [
                 min(w.x0 for w in ln),
@@ -159,18 +212,34 @@ def gnhk_pages(raw: Path | str, split: str, manifest_dir: Path | str) -> list[Pa
         heights = [float(np.median([w.h for w in ln])) for ln in lines]
         slopes = [math.tan(line_angle(ln)) for ln in lines if len(ln) >= 3]
         slope = float(np.median(slopes)) if slopes else 0.0
+        texts_by_line = [" ".join(w.text for w in ln if w.text not in SPECIAL) for ln in lines]
         gt = [
             GTLine(
-                " ".join(w.text for w in lines[i] if w.text not in SPECIAL),
+                texts_by_line[i],
                 boxes[i],
                 [[round(x, 1), round(y, 1)] for x, y in line_quad(lines[i])],
             )
             for i in reading_order(boxes, slope, centres, heights)
         ]
-        with Image.open(sub / name) as im:
-            size = ImageOps.exif_transpose(im).size
-        rel = Path(os.path.relpath(sub / name, manifest_dir)).as_posix()
-        out.append(Page(Path(name).stem, rel, gt, flagged, {"size": list(size), "split": split}))
+        photo = sub / name
+        meta: dict = {"split": split}
+        if index:
+            meta["also_accept"] = ["\n".join(filter(None, texts_by_line))]
+        with Image.open(photo) as im:
+            im = ImageOps.exif_transpose(im)
+            meta["size"] = list(im.size)
+            if blank_dir is not None and flagged:
+                regions = [w.pts for w in words if w.text in SPECIAL]
+                texts = [w.pts for w in words if w.text not in SPECIAL]
+                blanked = blank_regions(np.asarray(im.convert("RGB")), regions, texts)
+                photo = Path(blank_dir) / f"{Path(name).stem}.jpg"
+                photo.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(blanked).save(
+                    photo, quality=95, icc_profile=im.info.get("icc_profile")
+                )
+                meta["blanked_regions"] = len(regions)
+        rel = Path(os.path.relpath(photo, manifest_dir)).as_posix()
+        out.append(Page(Path(name).stem, rel, gt, flagged, meta))
     return out
 
 
@@ -258,8 +327,11 @@ def score_page(page: Page, pred: dict | None, strip: bool = False) -> dict:
     removed = {}
     if strip:
         hyp, removed = strip_markup(hyp)
-    ref_c, hyp_c = page_norm(page.text), page_norm(hyp)
-    ref_s, hyp_s = page_norm(page.text, False), page_norm(hyp, False)
+    hyp_c, hyp_s = page_norm(hyp), page_norm(hyp, False)
+    # the same lines in every accepted reading order: score against the closest
+    accepted = [page.text, *page.meta.get("also_accept", [])]
+    ref = min(accepted, key=lambda t: _distance(page_norm(t), hyp_c))
+    ref_c, ref_s = page_norm(ref), page_norm(ref, False)
     missing, extra, ref_words = bag_of_words(ref_c, hyp_c)
     row = {
         "id": page.id,
@@ -272,6 +344,7 @@ def score_page(page: Page, pred: dict | None, strip: bool = False) -> dict:
         "words_extra": extra,
         "ref_words": ref_words,
         "gt_lines": len(page.lines),
+        "reading_order": accepted.index(ref),
         "predicted": pred is not None,
         "markup_removed": removed,
     }
@@ -407,6 +480,12 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--raw", default="data/raw/gnhk")
     g.add_argument("--split", choices=["train", "val", "test"], required=True)
     g.add_argument("--out", required=True)
+    g.add_argument(
+        "--blank",
+        action="store_true",
+        help="paint over the regions GNHK leaves untranscribed (copies go to <out without .jsonl>/)",
+    )
+    g.add_argument("--line-index", help="GNHK's own line numbers (JSONL, see htr.data.gnhk)")
     s = sub.add_parser("score", help="score page predictions")
     s.add_argument("--pages", required=True)
     s.add_argument("--predictions", required=True)
@@ -415,7 +494,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--out", help="write the full result as JSON here")
     args = p.parse_args(argv)
     if args.cmd == "gt":
-        pages = gnhk_pages(args.raw, args.split, Path(args.out).parent)
+        out = Path(args.out)
+        blank_dir = out.with_suffix("") if args.blank else None
+        pages = gnhk_pages(args.raw, args.split, out.parent, blank_dir, args.line_index)
         n = write_pages(args.out, pages)
         print(f"wrote {n} pages ({sum(pg.flagged for pg in pages)} flagged) -> {args.out}")
         return

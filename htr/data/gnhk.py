@@ -8,6 +8,14 @@ Lines holding GNHK's markers for maths, scribbles or illegible words (%math% %SC
 are skipped: their images contain ink the label cannot describe.
 
     python -m htr.data.gnhk --raw data/raw/gnhk --out data/gnhk
+    # lines as GNHK's own annotators numbered them, instead of rebuilt from geometry (rebuilt lines
+    # mix words of two or more real lines about 8% of the time)
+    python -m htr.data.gnhk --raw data/raw/gnhk --out data/gnhk-v2 --only train \\
+        --line-index data/raw/gnhk/line-index-train.jsonl
+
+The line index is the original GNHK JSON, one page per row: {"image", "words": [{"text",
+"polygon": {"x0", "y0", ..., "y3"}, "line_idx", "type"}]}. The mirror's words are the same words, so they
+are matched by text and corners; a word with no match is an error, not a guess.
 """
 
 from __future__ import annotations
@@ -90,6 +98,38 @@ def group_lines(words: list[Word]) -> list[list[Word]]:
     return sorted(lines, key=lambda ln: (sum(w.cy for w in ln) / len(ln), ln[0].x0))
 
 
+def _key(text: str, pts: list[tuple[float, float]]) -> tuple:
+    return (text, *(round(v) for p in pts for v in p))
+
+
+def read_line_index(path: Path | str) -> dict[str, dict[tuple, int]]:
+    """GNHK's own line number of every word: page name without suffix -> {word: line number}."""
+    pages = {}
+    with open(path, encoding="utf-8") as f:
+        for row in map(json.loads, filter(str.strip, f)):
+            pages[Path(row["image"]).stem] = {
+                _key(
+                    w["text"], [(w["polygon"][f"x{k}"], w["polygon"][f"y{k}"]) for k in range(4)]
+                ): int(w["line_idx"])
+                for w in row["words"]
+            }
+    return pages
+
+
+def official_lines(words: list[Word], index: dict[tuple, int]) -> list[list[Word]]:
+    """The words grouped by GNHK's line number, in its order, each line left to right."""
+    lines: dict[int, list[Word]] = {}
+    for w in words:
+        number = index.get(_key(w.text, w.pts))
+        if number is None:  # the original lists a quad's corners as a loop, the mirror as a Z
+            a, b, c, d = w.pts if len(w.pts) == 4 else [None] * 4
+            number = index.get(_key(w.text, [a, b, d, c])) if a else None
+        if number is None:
+            raise ValueError(f"word {w.text!r} at {w.pts[0]} is not in the line index")
+        lines.setdefault(number, []).append(w)
+    return [sorted(lines[n], key=lambda w: w.cx) for n in sorted(lines)]
+
+
 def line_angle(line: list[Word]) -> float:
     """The line's slant in radians: a fit through word centres, clipped to +-15 deg."""
     if len(line) < 2:
@@ -159,8 +199,11 @@ def convert(
     val_pages: float = 0.1,
     seed: int = 0,
     only: tuple[str, ...] = ("train", "test"),
+    line_index: Path | str | None = None,
 ) -> dict:
-    """only: which official splits to convert this run (train yields train + val)."""
+    """only: which official splits to convert this run (train yields train + val).
+    line_index: use GNHK's own line numbers from this file instead of group_lines."""
+    index = read_line_index(line_index) if line_index else None
     sources = {
         "train": raw / "train_data" / "train" / "train.manifest",
         "test": raw / "test_data" / "test" / "test.manifest",
@@ -187,7 +230,10 @@ def convert(
                 im = ImageOps.exif_transpose(im).convert("L")
                 stats["pages"] += 1
                 (out / "images" / split).mkdir(parents=True, exist_ok=True)
-                for k, line in enumerate(group_lines(words)):
+                lines = (
+                    official_lines(words, index[Path(name).stem]) if index else group_lines(words)
+                )
+                for k, line in enumerate(lines):
                     text = " ".join(w.text for w in line)
                     if any(tok in text for tok in SPECIAL):
                         stats["skipped_special"] += 1
@@ -223,7 +269,7 @@ def convert(
     meta = {
         **old,
         "source": "GNHK, GoodNotes, CC BY 4.0 (Kaggle SageMaker-manifest mirror)",
-        "lines_rebuilt_from_geometry": True,
+        "lines_rebuilt_from_geometry": index is None,
         "val_pages": sorted(val_names),
         "height": HEIGHT,
         **totals,
@@ -239,8 +285,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--raw", default="data/raw/gnhk")
     p.add_argument("--out", default="data/gnhk")
     p.add_argument("--only", nargs="+", default=["train", "test"], choices=["train", "test"])
+    p.add_argument("--line-index", help="GNHK's own line numbers (JSONL, see above)")
     args = p.parse_args(argv)
-    meta = convert(Path(args.raw), Path(args.out), only=tuple(args.only))
+    meta = convert(
+        Path(args.raw), Path(args.out), only=tuple(args.only), line_index=args.line_index
+    )
     print(json.dumps({k: v for k, v in meta.items() if k != "val_pages"}))
 
 
