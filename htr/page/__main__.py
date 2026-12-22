@@ -7,7 +7,10 @@
     python -m htr.page --pages data/gnhk/pages/val.jsonl --ckpt ... --out runs/page/val.jsonl \\
         --label "lines v0 + crnn-iam-gnhk-v1"
 
-Line finder settings: --set name=value (see htr.page.lines.LineParams), repeatable.
+    # find lines with PP-OCRv6's detector instead (downloads 10 or 62 MB on first use)
+    python -m htr.page photo.jpg --ckpt ... --lines v6-medium
+
+Settings of the classical line finder: --set name=value (see htr.page.lines.LineParams), repeatable.
 """
 
 from __future__ import annotations
@@ -62,6 +65,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--lm", default=None)
     p.add_argument("--lm-params", default=None, help="JSON with alpha/beta (htr.recog.lm_tune)")
     p.add_argument("--beam", type=int, default=16)
+    p.add_argument(
+        "--lines",
+        default="classical",
+        help="line finder: classical, v6-small, v6-medium or the path of a detector's ONNX file",
+    )
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     p.add_argument("--debug", default=None, help="write line overlays here")
     p.add_argument("--pages", default=None, help="score these pages (htr.eval.page gt output)")
@@ -78,9 +86,17 @@ def main(argv: list[str] | None = None) -> None:
     if args.lm_params:
         tuned = json.loads(Path(args.lm_params).read_text(encoding="utf-8"))
         alpha, beta = tuned["alpha"], tuned["beta"]
+    detector = None
+    if args.lines != "classical":
+        if args.set:
+            raise SystemExit("--set only applies to --lines classical")
+        from htr.page.detect import TextDetector
+
+        detector = TextDetector(args.lines)
     reader = PageReader(
-        args.ckpt, args.device, parse_params(args.set), args.lm, alpha, beta, args.beam
-    )
+        args.ckpt, args.device, parse_params(args.set), args.lm, alpha, beta, args.beam,
+        detector=detector,
+    )  # fmt: skip
     debug = Path(args.debug) if args.debug else None
 
     if args.pages is None:

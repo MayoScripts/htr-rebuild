@@ -16,7 +16,12 @@ dev = ["pytest>=8", "ruff>=0.6"]
 data = ["datasets>=2.19", "huggingface_hub>=0.23"]
 train = ["torch>=2.4"]
 synth = ["fonttools>=4.40"]
-page = ["opencv-python-headless>=4.9", "rapidfuzz>=3.6"]  # line finding, fast page-level edit distance
+page = [  # line finding, fast page-level edit distance
+    "opencv-python-headless>=4.9",
+    "rapidfuzz>=3.6",
+    "onnxruntime>=1.18",
+    "huggingface_hub>=0.23",
+]
 
 # Windows gets the CUDA 12.8 build from the PyTorch index; other platforms use PyPI.
 [[tool.uv.index]]
