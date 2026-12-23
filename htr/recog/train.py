@@ -14,7 +14,9 @@
 Writes runs/<name>/: best.pt (last epoch to improve val CER by at least --min-delta),
 last.pt (for --resume), charset.json,
 config.json (arguments + commit, command, device, versions), metrics.jsonl (one line per epoch),
-train.log, and launches.jsonl (one line per start or resume).
+train.log, and launches.jsonl (one line per start or resume). With --probe also probes.jsonl
+(every probe set by character, per epoch), best-probe.pt and its readings. htr.eval.inspect turns
+all of it into one page, during training too.
 
 A folder that already holds a run is never mixed with a new one: pass --resume to continue it
 or --overwrite to move its files to old-<timestamp>/ and start again.
@@ -39,6 +41,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from htr.data.manifest import read_manifest
+from htr.eval.inspect import probe_row
 from htr.eval.metrics import score
 from htr.provenance import describe, provenance
 from htr.recog.charset import Charset
@@ -100,16 +103,30 @@ def ctc_min_frames(targets: torch.Tensor, tlens: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def evaluate(model, loader, charset, device) -> dict:
+def read_all(model, loader, charset, device) -> tuple[list[str], list[str], list[str]]:
+    """(ids, references, readings) of every line in the loader."""
     model.eval()
-    refs, hyps = [], []
+    names, refs, hyps = [], [], []
     for x, widths, _, _, ids in loader:
         logits = model(x.to(device), widths)
         texts, _ = decode_batch(logits, CRNN.output_lengths(widths, model.width_stride), charset)
         hyps += texts
         refs += [loader.dataset.text_by_id[i] for i in ids]
+        names += ids
+    return names, refs, hyps
+
+
+def evaluate(model, loader, charset, device) -> dict:
+    _, refs, hyps = read_all(model, loader, charset, device)
     s = score(refs, hyps)
     return {"cer": s.cer, "wer": s.wer, "exact_match": s.exact_match}
+
+
+def parse_probe(arg: str) -> list[str]:
+    name, sep, path = arg.partition("=")
+    if not (name and sep and path):
+        raise argparse.ArgumentTypeError(f"expected NAME=MANIFEST, got {arg!r}")
+    return [name, path]  # a list, as config.json gives it back
 
 
 def end_process(code: int = 0) -> None:
@@ -204,6 +221,16 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         "default; recipe v2: 0.005, the same as --min-delta)",
     )
     p.add_argument(
+        "--probe",
+        type=parse_probe,
+        action="append",
+        default=[],
+        metavar="NAME=MANIFEST",
+        help="also read this set after every epoch and log it by character to probes.jsonl. Probes "
+        "never steer the learning rate, early stopping or best.pt; the epoch with the lowest mean "
+        "CER over them is kept as best-probe.pt",
+    )
+    p.add_argument(
         "--shortcut-weight", type=float, default=0.1, help="weight of the shortcut CTC loss"
     )
     args = p.parse_args(argv)
@@ -280,6 +307,36 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         **loader_kw,
     )
 
+    def eval_loader(ds):
+        return DataLoader(
+            ds,
+            batch_sampler=WidthBucketSampler(ds.widths, args.batch_size * 2, False),
+            collate_fn=partial(collate, min_tail=tail),
+            num_workers=min(2, args.workers),
+            pin_memory=device.type == "cuda",
+        )
+
+    probes = {
+        name: eval_loader(
+            LineDataset(path, charset, args.height, limit=args.limit, margin=args.margin)
+        )
+        for name, path in args.probe
+    }
+    # A fixed few training lines per dataset, read without augmentation: how well what was
+    # trained on is known. Far below the probes' CER = learnt by heart.
+    seen = {}
+    if probes:
+        groups: dict[str, list] = {}
+        for s in train_ds.samples:
+            groups.setdefault(s.source.split(" (")[0] or "train", []).append(s)
+        for name, group in sorted(groups.items()):
+            ds = LineDataset(data / "train.jsonl", charset, args.height, limit=1)
+            ds.samples = random.Random(0).sample(group, min(150, len(group)))
+            ds.margin = args.margin
+            ds.widths = [ds._scaled_width(s) for s in ds.samples]
+            ds.text_by_id = {s.id: s.text for s in ds.samples}
+            seen[name] = eval_loader(ds)
+
     model = CRNN(
         len(charset),
         args.height,
@@ -296,7 +353,7 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     loss_fn = ctc_loss_fn(device)
-    start, best, stale = 1, math.inf, 0
+    start, best, stale, best_probe = 1, math.inf, 0, math.inf
 
     if resuming:
         ck = torch.load(run / "last.pt", map_location=device, weights_only=True)
@@ -306,6 +363,7 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         if ck.get("scaler"):  # empty when the run was saved without CUDA
             scaler.load_state_dict(ck["scaler"])
         start, best, stale = ck["epoch"] + 1, ck["best"], ck["stale"]
+        best_probe = ck.get("best_probe", math.inf)
         log(f"resumed from epoch {ck['epoch']} (best val CER {best:.4f})")
         if stale >= args.patience:
             # no return here: the end of main exits cleanly on Windows after CUDA
@@ -327,7 +385,8 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         model.train()
         t0 = time.time()
         total = torch.zeros((), device=device)  # summed on-device: no CPU-GPU sync per batch
-        n, data_wait, infeasible = 0, 0.0, 0
+        grad = torch.zeros((), device=device)
+        n, steps, data_wait, infeasible = 0, 0, 0.0, 0
         t_fetch = time.perf_counter()
         for x, widths, targets, tlens, _ in train_dl:
             data_wait += time.perf_counter() - t_fetch  # time the loop sat waiting for a batch
@@ -342,7 +401,9 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
-            nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+            norm = nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+            grad += torch.nan_to_num(norm.detach(), nan=0.0, posinf=0.0, neginf=0.0)
+            steps += 1
             scaler.step(opt)
             scaler.update()
             total += loss.detach().to(device) * x.shape[0]
@@ -355,6 +416,14 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         val = evaluate(model, val_dl, charset, device)
         val_seconds = time.time() - t_val
         sched.step(val["cer"])
+        t_probe, probe_cer, probe_reads = time.time(), {}, {}
+        for name, dl in probes.items():
+            ids, refs, hyps = read_all(model, dl, charset, device)
+            found = probe_row(refs, hyps)
+            probe_cer[name], probe_reads[name] = found["cer"], (ids, hyps)
+            with (run / "probes.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"epoch": epoch, "probe": name, **found}) + "\n")
+        known = {k: evaluate(model, dl, charset, device)["cer"] for k, dl in seen.items()}
         row = {
             "epoch": epoch,
             "train_loss": total.item() / max(n, 1),
@@ -366,28 +435,42 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
             "data_wait_pct": round(100 * data_wait / max(train_seconds, 1e-9), 1),
             "samples_per_sec": round(n / max(train_seconds, 1e-9), 1),
             "ctc_infeasible": infeasible,  # lines too narrow for their label: zero loss, no gradient
+            "grad_norm": round(grad.item() / max(steps, 1), 3),  # before clipping at 5
+            "amp_scale": scaler.get_scale(),
         }
+        if device.type == "cuda":
+            row["gpu_mem_gb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
+        if probes:
+            row["probe_cer"], row["train_cer_by_source"] = probe_cer, known
+            row["probe_seconds"] = round(time.time() - t_probe, 1)
         with (run / "metrics.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
+
+        checkpoint = {
+            "model": model.state_dict(),
+            "charset": charset.chars,
+            "config": config,
+            "provenance": info,
+            "epoch": epoch,
+            "val_cer": val["cer"],
+        }
 
         # A new best must beat the old one by min_delta (relative): stops one-character noise
         # wins from resetting early stopping and replacing a checkpoint that's just as good.
         improved = val["cer"] < best * (1 - args.min_delta)
         if improved:
             best, stale = val["cer"], 0
-            torch.save(
-                {
-                    "model": model.state_dict(),
-                    "charset": charset.chars,
-                    "config": config,
-                    "provenance": info,
-                    "epoch": epoch,
-                    "val_cer": best,
-                },
-                run / "best.pt",
-            )
+            torch.save(checkpoint, run / "best.pt")
         else:
             stale += 1
+        mean_probe = sum(probe_cer.values()) / len(probe_cer) if probe_cer else math.inf
+        if mean_probe < best_probe:
+            best_probe = mean_probe
+            torch.save({**checkpoint, "probe_cer": probe_cer}, run / "best-probe.pt")
+            for name, (ids, hyps) in probe_reads.items():
+                with (run / f"probe-{name}.jsonl").open("w", encoding="utf-8") as f:
+                    for i, text in zip(ids, hyps, strict=True):
+                        f.write(json.dumps({"id": i, "text": text}, ensure_ascii=False) + "\n")
         torch.save(
             {
                 "model": model.state_dict(),
@@ -397,6 +480,7 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
                 "epoch": epoch,
                 "best": best,
                 "stale": stale,
+                "best_probe": best_probe,
             },
             run / "last.pt",
         )
@@ -407,6 +491,13 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
             f"data-wait {row['data_wait_pct']}%, {row['samples_per_sec']:.0f} samples/s)"
             f"{'  *best' if improved else ''}"
         )
+        if probe_cer:
+            sets = "  ".join(f"{k} {v * 100:.2f}%" for k, v in probe_cer.items())
+            log(
+                f"           probes: {sets}  (seen lines: "
+                + ", ".join(f"{k} {v * 100:.1f}%" for k, v in known.items())
+                + ")"
+            )
         if stale >= args.patience:
             log(f"early stop: no val CER improvement for {args.patience} epochs")
             break
