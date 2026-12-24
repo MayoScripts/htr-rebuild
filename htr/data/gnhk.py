@@ -130,6 +130,21 @@ def official_lines(words: list[Word], index: dict[tuple, int]) -> list[list[Word
     return [sorted(lines[n], key=lambda w: w.cx) for n in sorted(lines)]
 
 
+def stacked(line: list[Word]) -> bool:
+    """Does the line hold words above one another? Then it is two rows under one number (GNHK's
+    own numbering has a few), and no left-to-right text describes it."""
+    for i, a in enumerate(line):
+        for b in line[i + 1 :]:
+            shared = min(a.x1, b.x1) - max(a.x0, b.x0)
+            if (
+                min(len(a.text), len(b.text)) > 1
+                and shared > 0.5 * min(a.x1 - a.x0, b.x1 - b.x0)
+                and abs(a.cy - b.cy) > 0.6 * min(a.h, b.h)
+            ):
+                return True
+    return False
+
+
 def line_angle(line: list[Word]) -> float:
     """The line's slant in radians: a fit through word centres, clipped to +-15 deg."""
     if len(line) < 2:
@@ -219,6 +234,8 @@ def convert(
         if src not in only:
             continue
         stats = {"lines": 0, "skipped_special": 0, "skipped_out_of_page": 0, "pages": 0}
+        if index:
+            stats["skipped_stacked"] = 0
         by_source[src] = stats
         img_dir = sources[src].parent
         for page in plist:
@@ -244,6 +261,9 @@ def convert(
                     ):
                         stats["skipped_out_of_page"] += 1
                         continue
+                    if index and stacked(line):
+                        stats["skipped_stacked"] += 1
+                        continue
                     crop = crop_line(im, line)
                     crop = crop.resize(
                         (max(8, round(crop.width * HEIGHT / crop.height)), HEIGHT), Image.LANCZOS
@@ -265,7 +285,8 @@ def convert(
     )
     # kept per official split, so converting one split again replaces its counts
     by_source = {**old.get("by_source", {}), **by_source}
-    totals = {k: sum(s[k] for s in by_source.values()) for k in next(iter(by_source.values()))}
+    keys = {k: None for s in by_source.values() for k in s}
+    totals = {k: sum(s.get(k, 0) for s in by_source.values()) for k in keys}
     meta = {
         **old,
         "source": "GNHK, GoodNotes, CC BY 4.0 (Kaggle SageMaker-manifest mirror)",
