@@ -312,7 +312,7 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
             ds,
             batch_sampler=WidthBucketSampler(ds.widths, args.batch_size * 2, False),
             collate_fn=partial(collate, min_tail=tail),
-            num_workers=min(2, args.workers),
+            num_workers=0,  # small sets: Windows takes longer to start workers than to read them
             pin_memory=device.type == "cuda",
         )
 
