@@ -440,6 +440,11 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         }
         if device.type == "cuda":
             row["gpu_mem_gb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
+            row["gpu_reserved_gb"] = round(torch.cuda.max_memory_reserved() / 2**30, 2)
+            # Lines of many widths leave the cache in pieces. When it outgrows the card, Windows
+            # moves it into system RAM and an epoch takes three times as long: start each one clean.
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats()
         if probes:
             row["probe_cer"], row["train_cer_by_source"] = probe_cer, known
             row["probe_seconds"] = round(time.time() - t_probe, 1)
