@@ -49,6 +49,8 @@ from htr.recog.data import PAD_MULTIPLE, LineDataset, WidthBucketSampler, collat
 from htr.recog.infer import decode_batch, pick_device, sync
 from htr.recog.model import CRNN, PACK_TAIL
 
+GPU_SHARE = 0.8  # most of the card's memory this process may hold
+
 
 def make_logger(path: Path):
     """print() that also appends to runs/<name>/train.log (readable while training)."""
@@ -245,6 +247,10 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         # Off: autotuning re-ran for every new batch width and after every start or resume
         # (~20 min each; 1.9 h of B0+'s 4.3 h). B0 trained without it in 2.1 h.
         torch.backends.cudnn.benchmark = False
+        # Lines of many widths leave the cache in pieces: it grew to 12 GB on a 6 GB card with 3.3 GB
+        # in use, and Windows moved the rest to system RAM (epochs 2-9x slower, one hang). At the
+        # cap PyTorch frees its unused pieces and goes on.
+        torch.cuda.set_per_process_memory_fraction(GPU_SHARE)
     run = Path(args.out) / args.name
     resuming = prepare_run_dir(run, args.resume, args.overwrite)
     log = make_logger(run / "train.log")
@@ -441,8 +447,6 @@ def main(argv: list[str] | None = None, hard_exit: bool = False) -> None:
         if device.type == "cuda":
             row["gpu_mem_gb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
             row["gpu_reserved_gb"] = round(torch.cuda.max_memory_reserved() / 2**30, 2)
-            # Lines of many widths leave the cache in pieces. When it outgrows the card, Windows
-            # moves it into system RAM and an epoch takes three times as long: start each one clean.
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats()
         if probes:
