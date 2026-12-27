@@ -8,6 +8,7 @@ Character error rate (CER) and word error rate (WER) on held-out test sets.
   IAM and Hindi test had been scored before with an older protocol (batched, unpadded); those results are in
   the history and differ by at most 0.02 points. Checkpoints were chosen on validation sets, never on test
   (`crnn-iam-gnhk-v1` on IAM validation only).
+- **Commit ID.** `0bf10cc`, cited above and in the score files, is commit `899b4b8` in this repository.
 - **One line at a time.** Batch size 1, each line padded on the right to a multiple of 32 px, as the current
   training code pads its batches.
 - **Greedy decoding**, unless a row says "+ char LM".
